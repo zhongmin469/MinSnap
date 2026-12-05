@@ -24,6 +24,7 @@ static const int  MENU_PIN_CLIP     = 102;
 static const int  MENU_SAVE_DIR     = 103;
 static const int  MENU_INI          = 104;
 static const int  MENU_AUTOSTART    = 105;
+static const int  MENU_SETTINGS     = 106;
 
 #define IDI_APP 1
 
@@ -37,7 +38,7 @@ static HICON g_iconLarge = nullptr;
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const wchar_t* kRunVal = L"Screenshotool";
 
-static bool IsAutoStart()
+bool IsAutoStartEnabled()
 {
     HKEY k = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return false;
@@ -48,7 +49,7 @@ static bool IsAutoStart()
     return r == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ);
 }
 
-static void SetAutoStart(bool on)
+void SetAutoStartEnabled(bool on)
 {
     HKEY k = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) {
@@ -79,8 +80,62 @@ static void AddTrayIcon()
     nid.uFlags           = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
     nid.hIcon            = g_iconSmall ? g_iconSmall : LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(nid.szTip, L"Screenshotool — F1 截图 / F3 贴剪贴板");
+    std::wstring tip = L"Screenshotool — ";
+    tip += g_cfg.hotkeyShot.empty() ? L"托盘截图" : g_cfg.hotkeyShot + L" 截图";
+    tip += L" / ";
+    tip += g_cfg.hotkeyPin.empty() ? L"无贴图键" : g_cfg.hotkeyPin + L" 贴剪贴板";
+    wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+void UpdateTrayTip()
+{
+    NOTIFYICONDATAW nid{ sizeof(nid) };
+    nid.hWnd    = g_msgWnd;
+    nid.uID     = ID_TRAY;
+    nid.uFlags  = NIF_TIP;
+    std::wstring tip = L"Screenshotool — ";
+    tip += g_cfg.hotkeyShot.empty() ? L"托盘截图" : g_cfg.hotkeyShot + L" 截图";
+    tip += L" / ";
+    tip += g_cfg.hotkeyPin.empty() ? L"无贴图键" : g_cfg.hotkeyPin + L" 贴剪贴板";
+    wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+// ---- 全局热键 ----
+static UINT g_hkShotMods = 0, g_hkShotVk = 0;
+static UINT g_hkPinMods  = 0, g_hkPinVk  = 0;
+static bool g_hkShotOk = false, g_hkPinOk = false;
+
+void UnregisterHotkeys()
+{
+    if (g_hkShotOk) { UnregisterHotKey(g_msgWnd, HOTKEY_SHOT); g_hkShotOk = false; }
+    if (g_hkPinOk)  { UnregisterHotKey(g_msgWnd, HOTKEY_PIN);  g_hkPinOk  = false; }
+}
+
+int ApplyHotkeys()
+{
+    UnregisterHotkeys();
+
+    UINT sm = 0, sv = 0, pm = 0, pv = 0;
+    if (!ParseHotkey(g_cfg.hotkeyShot, sm, sv)) return 3;
+    if (!ParseHotkey(g_cfg.hotkeyPin,  pm, pv)) return 3;
+
+    if (sv) {
+        if (!RegisterHotKey(g_msgWnd, HOTKEY_SHOT, sm | MOD_NOREPEAT, sv)) return 1;
+        g_hkShotOk = true; g_hkShotMods = sm; g_hkShotVk = sv;
+    }
+    if (pv) {
+        if (!RegisterHotKey(g_msgWnd, HOTKEY_PIN, pm | MOD_NOREPEAT, pv)) {
+            UnregisterHotkeys();
+            return 2;
+        }
+        g_hkPinOk = true; g_hkPinMods = pm; g_hkPinVk = pv;
+    }
+    LogF("hotkeys: shot=[%ls] %s  pin=[%ls] %s",
+         g_cfg.hotkeyShot.c_str(), g_hkShotOk ? "ok" : "off",
+         g_cfg.hotkeyPin.c_str(),  g_hkPinOk  ? "ok" : "off");
+    return 0;
 }
 
 static void ShowBalloon(const wchar_t* title, const wchar_t* text, DWORD flags)
@@ -127,25 +182,33 @@ static LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_HOTKEY:
+        if (SettingsVisible()) return 0;      // 设置窗口开着时不抢输入
         if (wp == HOTKEY_SHOT) OpenOverlay();
         else if (wp == HOTKEY_PIN) {
-            if (!PinFromClipboard()) LogF("F3: clipboard has no image");
+            if (!PinFromClipboard()) LogF("pin hotkey: clipboard has no image");
         }
         return 0;
 
     case WM_TRAY:
         if (LOWORD(lp) == WM_LBUTTONUP) {
+            if (SettingsVisible()) { OpenSettings(); return 0; }   // 已开着就拉到前面
             OpenOverlay();
             return 0;
         }
         if (LOWORD(lp) == WM_RBUTTONUP) {
             HMENU menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, MENU_SHOT, L"截图\tF1");
-            AppendMenuW(menu, MF_STRING, MENU_PIN_CLIP, L"把剪贴板图片贴到屏幕\tF3");
+            std::wstring shotLabel = L"截图";
+            if (!g_cfg.hotkeyShot.empty()) shotLabel += L"\t" + g_cfg.hotkeyShot;
+            std::wstring pinLabel = L"把剪贴板图片贴到屏幕";
+            if (!g_cfg.hotkeyPin.empty()) pinLabel += L"\t" + g_cfg.hotkeyPin;
+
+            AppendMenuW(menu, MF_STRING, MENU_SHOT, shotLabel.c_str());
+            AppendMenuW(menu, MF_STRING, MENU_PIN_CLIP, pinLabel.c_str());
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, MENU_SETTINGS, L"设置…");
             AppendMenuW(menu, MF_STRING, MENU_SAVE_DIR, L"打开保存目录");
             AppendMenuW(menu, MF_STRING, MENU_INI, L"编辑设置文件…");
-            AppendMenuW(menu, MF_STRING | (IsAutoStart() ? MF_CHECKED : MF_UNCHECKED),
+            AppendMenuW(menu, MF_STRING | (IsAutoStartEnabled() ? MF_CHECKED : MF_UNCHECKED),
                         MENU_AUTOSTART, L"开机自启");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(menu, MF_STRING, MENU_EXIT, L"退出");
@@ -161,6 +224,8 @@ static LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 OpenOverlay();
             } else if (cmd == MENU_PIN_CLIP) {
                 if (!PinFromClipboard()) ShowBalloon(L"贴图失败", L"剪贴板里没有可用的图片。", NIIF_WARNING);
+            } else if (cmd == MENU_SETTINGS) {
+                OpenSettings();
             } else if (cmd == MENU_SAVE_DIR) {
                 std::wstring dir = g_cfg.saveDir.empty() ? DefaultSaveDir() : g_cfg.saveDir;
                 SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
@@ -169,7 +234,7 @@ static LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (GetFileAttributesW(g_iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) SaveSettings();
                 ShellExecuteW(nullptr, L"open", L"notepad.exe", g_iniPath.c_str(), nullptr, SW_SHOWNORMAL);
             } else if (cmd == MENU_AUTOSTART) {
-                SetAutoStart(!IsAutoStart());
+                SetAutoStartEnabled(!IsAutoStartEnabled());
             } else if (cmd == MENU_EXIT) {
                 DestroyWindow(hwnd);
             }
@@ -194,8 +259,7 @@ static LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         nid.hWnd = hwnd;
         nid.uID  = ID_TRAY;
         Shell_NotifyIconW(NIM_DELETE, &nid);
-        UnregisterHotKey(hwnd, HOTKEY_SHOT);
-        UnregisterHotKey(hwnd, HOTKEY_PIN);
+        UnregisterHotkeys();
         CloseAllPins();
         PostQuitMessage(0);
         return 0;
@@ -210,9 +274,11 @@ static LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
 {
     if (lpCmdLine && wcsstr(lpCmdLine, L"--selftest")) g_selftest = true;
+    // 直接打开设置窗口（也方便脚本/快捷方式直达）
+    bool openSettingsAtStart = (lpCmdLine && wcsstr(lpCmdLine, L"--settings"));
     // 供安装/脚本使用的静默开关
-    if (lpCmdLine && wcsstr(lpCmdLine, L"--autostart-on"))  { SetAutoStart(true);  return 0; }
-    if (lpCmdLine && wcsstr(lpCmdLine, L"--autostart-off")) { SetAutoStart(false); return 0; }
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--autostart-on"))  { SetAutoStartEnabled(true);  return 0; }
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--autostart-off")) { SetAutoStartEnabled(false); return 0; }
 
     if (AttachConsole(ATTACH_PARENT_PROCESS)) {
         FILE* dummy = nullptr;
@@ -224,9 +290,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    LogF("=== S4 start mode=%s ===", g_selftest ? "selftest" : "interactive");
+    LogF("=== S5 start mode=%s ===", g_selftest ? "selftest" : "interactive");
     LoadSettings();
-    LogF("autostart: %s", IsAutoStart() ? "on" : "off");
+    LogF("autostart: %s", IsAutoStartEnabled() ? "on" : "off");
 
     WNDCLASSEXW wc{ sizeof(wc) };
     g_iconLarge = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
@@ -245,26 +311,35 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
     if (!g_msgWnd) return 1;
     g_msg = g_msgWnd;
 
-    BOOL hotkeyOk = RegisterHotKey(g_msgWnd, HOTKEY_SHOT, MOD_NOREPEAT, VK_F1);
-    LogF("hotkey F1: %s", hotkeyOk ? "registered" : "FAILED");
-    BOOL pinKeyOk = RegisterHotKey(g_msgWnd, HOTKEY_PIN, MOD_NOREPEAT, VK_F3);
-    LogF("hotkey F3: %s", pinKeyOk ? "registered" : "FAILED");
+    int hk = ApplyHotkeys();
+    BOOL hotkeyOk = (hk == 0 || hk == 2);
+    UpdateTrayTip();
 
     AddTrayIcon();
     LogMem("startup");
 
     if (!g_selftest) {
-        if (hotkeyOk)
-            ShowBalloon(L"截图工具已就绪",
-                        g_cfg.afterAction == ACT_SAVE ? L"F1 截图，Enter 直接存到保存目录，Ctrl+C 复制，Ctrl+S 另存为。"
-                      : g_cfg.afterAction == ACT_PIN  ? L"F1 截图，Enter 直接贴到屏幕，Ctrl+C 复制，Ctrl+S 保存。"
-                      : L"F1 截图，Enter 复制到剪贴板，Ctrl+S 保存，F3 把剪贴板图片贴到屏幕。",
-                        NIIF_INFO);
-        else
-            ShowBalloon(L"快捷键被占用", L"F1 无法注册为全局热键，请改用托盘图标左键截图。", NIIF_WARNING);
+        std::wstring shotKey = g_cfg.hotkeyShot.empty() ? L"托盘左键" : g_cfg.hotkeyShot;
+        std::wstring text;
+        if (hk == 1) {
+            text = L"截图快捷键被其他程序占用，请在托盘「设置…」里换一个。";
+        } else if (hk == 3) {
+            text = L"快捷键写法无效，请在托盘「设置…」里重新录制。";
+        } else if (g_cfg.afterAction == ACT_SAVE) {
+            text = shotKey + L" 截图，Enter 直接存到保存目录，Ctrl+C 复制，Ctrl+S 另存为。";
+        } else if (g_cfg.afterAction == ACT_PIN) {
+            text = shotKey + L" 截图，Enter 直接贴到屏幕，Ctrl+C 复制，Ctrl+S 保存。";
+        } else {
+            text = shotKey + L" 截图，Enter 复制到剪贴板，Ctrl+S 保存。";
+            if (!g_cfg.hotkeyPin.empty()) text += g_cfg.hotkeyPin + L" 把剪贴板图片贴到屏幕。";
+        }
+        ShowBalloon(hk == 1 ? L"快捷键被占用" : L"截图工具已就绪", text.c_str(),
+                    hk == 1 ? NIIF_WARNING : NIIF_INFO);
     }
 
     SetTimer(g_msgWnd, ID_TIMER_IDLE, 1500, nullptr);
+
+    if (openSettingsAtStart) OpenSettings();
 
     if (g_selftest) {
         OpenOverlay();

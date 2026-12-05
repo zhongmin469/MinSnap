@@ -3,6 +3,7 @@
 #include <shlobj.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cwctype>
 
 Settings   g_cfg;
 std::wstring g_iniPath;
@@ -103,6 +104,9 @@ void LoadSettings()
     g_cfg.nameTemplate  = L"Screenshot_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
     g_cfg.afterAction   = ACT_COPY;
     g_cfg.pinAlpha      = 255;
+    g_cfg.hotkeyShot    = L"F1";
+    g_cfg.hotkeyPin     = L"F3";
+    g_cfg.pinTopmost    = true;
 
     g_iniPath = ExeDir() + L"\\Screenshotool.ini";
 
@@ -130,14 +134,18 @@ void LoadSettings()
         else if (k == L"name_template") g_cfg.nameTemplate = v.empty() ? L"Screenshot_{yyyy}{MM}{dd}_{HH}{mm}{ss}" : v;
         else if (k == L"after_action")  g_cfg.afterAction = ActionFromName(v);
         else if (k == L"pin_alpha")     g_cfg.pinAlpha = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"hotkey_shot")   g_cfg.hotkeyShot = v;
+        else if (k == L"hotkey_pin")    g_cfg.hotkeyPin = v;
+        else if (k == L"pin_topmost")   g_cfg.pinTopmost = (v != L"0" && v != L"false");
     }
 
     if (g_cfg.pinAlpha < 25)  g_cfg.pinAlpha = 25;
     if (g_cfg.pinAlpha > 255) g_cfg.pinAlpha = 255;
 
-    LogF("settings: dir=%ls action=%ls alpha=%d", 
+    LogF("settings: dir=%ls action=%ls alpha=%d hot=%ls/%ls topmost=%d",
          g_cfg.saveDir.empty() ? L"(default)" : g_cfg.saveDir.c_str(),
-         ActionName(g_cfg.afterAction), g_cfg.pinAlpha);
+         ActionName(g_cfg.afterAction), g_cfg.pinAlpha,
+         g_cfg.hotkeyShot.c_str(), g_cfg.hotkeyPin.c_str(), (int)g_cfg.pinTopmost);
 }
 
 void SaveSettings()
@@ -146,7 +154,8 @@ void SaveSettings()
     out += L"# Screenshotool 配置（UTF-8）\n";
     out += L"# save_dir 留空 = 图片\\Screenshotool\n";
     out += L"# after_action: copy | save | pin | none\n";
-    out += L"# name_template 可用 {yyyy} {MM} {dd} {HH} {mm} {ss}\n\n";
+    out += L"# name_template 可用 {yyyy} {MM} {dd} {HH} {mm} {ss}\n";
+    out += L"# hotkey_shot / hotkey_pin 例：F1、Alt+A、Ctrl+Shift+S；留空 = 不注册\n\n";
     out += L"[general]\n";
     out += L"save_dir=" + g_cfg.saveDir + L"\n";
     out += L"name_template=" + g_cfg.nameTemplate + L"\n";
@@ -154,9 +163,93 @@ void SaveSettings()
     wchar_t buf[32];
     swprintf_s(buf, L"%d", g_cfg.pinAlpha);
     out += std::wstring(L"pin_alpha=") + buf + L"\n";
+    out += L"hotkey_shot=" + g_cfg.hotkeyShot + L"\n";
+    out += L"hotkey_pin=" + g_cfg.hotkeyPin + L"\n";
+    out += std::wstring(L"pin_topmost=") + (g_cfg.pinTopmost ? L"1" : L"0") + L"\n";
 
     bool ok = WriteTextFile(g_iniPath, out);
     LogF("settings saved: %s", ok ? "ok" : "FAILED");
+}
+
+// ---------------- 快捷键字符串 ----------------
+struct KeyName { const wchar_t* name; UINT vk; };
+
+static const KeyName kKeyNames[] = {
+    { L"PrintScreen", VK_SNAPSHOT }, { L"Insert", VK_INSERT },  { L"Delete", VK_DELETE },
+    { L"Home", VK_HOME },            { L"End", VK_END },        { L"PgUp", VK_PRIOR },
+    { L"PgDn", VK_NEXT },            { L"Space", VK_SPACE },    { L"Tab", VK_TAB },
+    { L"Backspace", VK_BACK },       { L"Pause", VK_PAUSE },    { L"ScrollLock", VK_SCROLL },
+    { L"Up", VK_UP },                { L"Down", VK_DOWN },      { L"Left", VK_LEFT },
+    { L"Right", VK_RIGHT },          { L"`", VK_OEM_3 },        { L"-", VK_OEM_MINUS },
+    { L"=", VK_OEM_PLUS },           { L"[", VK_OEM_4 },        { L"]", VK_OEM_6 },
+    { L";", VK_OEM_1 },              { L"'", VK_OEM_7 },        { L",", VK_OEM_COMMA },
+    { L".", VK_OEM_PERIOD },         { L"/", VK_OEM_2 },        { L"\\", VK_OEM_5 },
+};
+
+static UINT VkFromToken(const std::wstring& t)
+{
+    for (const auto& k : kKeyNames) if (t == k.name) return k.vk;
+
+    if (t.size() >= 2 && (t[0] == L'F' || t[0] == L'f')) {
+        int n = (int)std::wcstol(t.c_str() + 1, nullptr, 10);
+        if (n >= 1 && n <= 24) return (UINT)(VK_F1 + n - 1);
+    }
+    if (t.size() == 1) {
+        wchar_t c = t[0];
+        if (c >= L'a' && c <= L'z') c = (wchar_t)(c - 32);
+        if (c >= L'A' && c <= L'Z') return (UINT)c;
+        if (c >= L'0' && c <= L'9') return (UINT)c;
+    }
+    return 0;
+}
+
+static std::wstring TokenFromVk(UINT vk)
+{
+    for (const auto& k : kKeyNames) if (vk == k.vk) return k.name;
+    if (vk >= VK_F1 && vk <= VK_F24) { wchar_t b[8]; swprintf_s(b, L"F%u", vk - VK_F1 + 1); return b; }
+    if ((vk >= L'A' && vk <= L'Z') || (vk >= L'0' && vk <= L'9')) return std::wstring(1, (wchar_t)vk);
+    return L"";
+}
+
+bool ParseHotkey(const std::wstring& s, UINT& mods, UINT& vk)
+{
+    mods = 0; vk = 0;
+    if (TrimW(s).empty()) return true;              // 空 = 禁用
+
+    UINT m = 0, key = 0;
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        size_t plus = s.find(L'+', pos);
+        std::wstring tok = TrimW(s.substr(pos, (plus == std::wstring::npos ? s.size() : plus) - pos));
+        pos = (plus == std::wstring::npos) ? s.size() + 1 : plus + 1;
+        if (tok.empty()) continue;
+
+        std::wstring low = tok;
+        for (auto& c : low) c = (wchar_t)towlower(c);
+        if (low == L"ctrl" || low == L"control") { m |= MOD_CONTROL; continue; }
+        if (low == L"alt" || low == L"menu")     { m |= MOD_ALT;     continue; }
+        if (low == L"shift")                     { m |= MOD_SHIFT;   continue; }
+        if (low == L"win" || low == L"super")    { m |= MOD_WIN;     continue; }
+
+        UINT k = VkFromToken(tok);
+        if (!k) return false;
+        key = k;
+    }
+    if (!key) return false;
+    mods = m; vk = key;
+    return true;
+}
+
+std::wstring FormatHotkey(UINT mods, UINT vk)
+{
+    if (!vk) return L"";
+    std::wstring out;
+    if (mods & MOD_CONTROL) out += L"Ctrl+";
+    if (mods & MOD_ALT)     out += L"Alt+";
+    if (mods & MOD_SHIFT)   out += L"Shift+";
+    if (mods & MOD_WIN)     out += L"Win+";
+    out += TokenFromVk(vk);
+    return out;
 }
 
 static void TokenToText(const std::wstring& tok, const SYSTEMTIME& st, std::wstring& out)

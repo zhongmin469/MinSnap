@@ -86,6 +86,9 @@ struct Settings {
     std::wstring nameTemplate;   // {yyyy}{MM}{dd}{HH}{mm}{ss}
     int          afterAction = ACT_COPY;
     int          pinAlpha    = 255;
+    std::wstring hotkeyShot  = L"F1";   // 空 = 不注册
+    std::wstring hotkeyPin   = L"F3";
+    bool         pinTopmost  = true;
 };
 
 extern Settings     g_cfg;
@@ -97,6 +100,21 @@ std::wstring DefaultSaveDir();
 std::wstring BuildSavePath();
 std::wstring ExpandNameTemplate(const std::wstring& tpl);
 void         PerformAfterAction();
+
+// 快捷键字符串 <-> (mods, vk)；空串表示禁用
+bool         ParseHotkey(const std::wstring& s, UINT& mods, UINT& vk);
+std::wstring FormatHotkey(UINT mods, UINT vk);
+
+// ---------------- 主窗口设施（main.cpp） ----------------
+int  ApplyHotkeys();                 // 0 ok / 1 截图键被占用 / 2 贴图键被占用 / 3 写法无效
+void UnregisterHotkeys();
+bool IsAutoStartEnabled();
+void SetAutoStartEnabled(bool on);
+
+// ---------------- 设置窗口 ----------------
+void OpenSettings();
+bool SettingsVisible();
+void UpdateTrayTip();
 
 // ---------------- 日志 ----------------
 void LogF(const char* fmt, ...);
@@ -129,6 +147,7 @@ bool PinSelection();        // 合成选区 -> 生成贴图窗口，成功返回
 bool PinFromClipboard();    // 剪贴板图片 -> 贴图窗口
 void CloseAllPins();
 int  PinCount();
+void SetPinsTopmost(bool on);
 
 // ---------------- 覆盖层 ----------------
 void OpenOverlay();

@@ -187,7 +187,8 @@ static LRESULT CALLBACK PinProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             GetCursorPos(&pt);
             int dx = pt.x - (g_dragRect.left + g_dragFrom.x);
             int dy = pt.y - (g_dragRect.top + g_dragFrom.y);
-            SetWindowPos(hwnd, HWND_TOPMOST, g_dragRect.left + dx, g_dragRect.top + dy,
+            SetWindowPos(hwnd, g_cfg.pinTopmost ? HWND_TOPMOST : HWND_TOP,
+                         g_dragRect.left + dx, g_dragRect.top + dy,
                          0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         }
         return 0;
@@ -266,7 +267,7 @@ static bool CreatePinWindow(HBITMAP bmp, void* bits, int w, int h, int x, int y)
     p->dc   = CreateCompatibleDC(nullptr);
     SelectObject(p->dc, bmp);
 
-    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+    HWND hwnd = CreateWindowExW((g_cfg.pinTopmost ? WS_EX_TOPMOST : 0) | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                                 kPinClass, L"",
                                 WS_POPUP, x, y, w, h,
                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -405,4 +406,14 @@ void CloseAllPins()
     }
     g_pins.clear();
     UpdateHook();
+}
+
+void SetPinsTopmost(bool on)
+{
+    for (HWND h : g_pins) {
+        if (!IsWindow(h)) continue;
+        SetWindowPos(h, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    LogF("pins topmost -> %s (%d pin)", on ? "on" : "off", (int)g_pins.size());
 }
