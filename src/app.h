@@ -1,0 +1,139 @@
+// ============================================================
+//  Screenshotool - 公共定义
+//  S1：多屏覆盖层 + 选区编辑 + 标注 + 导出
+// ============================================================
+#pragma once
+
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+
+#include <windows.h>
+#include <vector>
+#include <string>
+
+// ---------------- 消息 ----------------
+#define MWM_CLOSE_OVERLAY (WM_APP + 20)
+
+// ---------------- 显示器快照 ----------------
+struct MonitorGrab {
+    HMONITOR hmon = nullptr;
+    RECT     rect{};        // 物理像素，虚拟桌面坐标
+    HBITMAP  bmp  = nullptr;
+    HDC      dc   = nullptr;
+    void*    bits = nullptr;
+    int      w = 0, h = 0;
+};
+
+// ---------------- 标注图元 ----------------
+enum ToolType {
+    T_NONE = 0,
+    T_RECT,
+    T_ELLIPSE,
+    T_ARROW,
+    T_LINE,
+    T_PEN,
+    T_TEXT,
+    T_MOSAIC
+};
+
+struct Shape {
+    ToolType     type  = T_NONE;
+    COLORREF     color = RGB(255, 82, 82);
+    int          width = 2;
+    POINT        a{};
+    POINT        b{};
+    std::vector<POINT> pts;     // 画笔轨迹，虚拟坐标
+    std::wstring text;
+};
+
+// ---------------- 全局状态 ----------------
+extern std::vector<MonitorGrab> g_mons;
+extern RECT         g_vrect;            // 虚拟桌面矩形
+extern std::vector<HWND> g_overlays;
+extern HWND         g_msg;
+extern HWND         g_toolbar;
+extern bool         g_overlayOpen;
+
+extern RECT         g_sel;              // 选区，虚拟坐标，右下开区间
+extern bool         g_hasSel;
+
+extern std::vector<Shape> g_shapes;
+extern std::vector<Shape> g_redo;
+extern ToolType     g_tool;
+
+extern Shape        g_pending;          // 正在拖拽绘制中的图元
+extern bool         g_pendingActive;
+
+extern COLORREF     g_color;            // 当前标注颜色
+extern int          g_width;            // 当前线宽
+
+// ---------------- 设置 ----------------
+enum AfterAction {
+    ACT_COPY = 0,   // 复制到剪贴板
+    ACT_SAVE,       // 直接存到保存目录
+    ACT_PIN,        // 贴图
+    ACT_CLOSE       // 只关闭
+};
+
+struct Settings {
+    std::wstring saveDir;        // 空 = 图片\Screenshotool
+    std::wstring nameTemplate;   // {yyyy}{MM}{dd}{HH}{mm}{ss}
+    int          afterAction = ACT_COPY;
+    int          pinAlpha    = 255;
+};
+
+extern Settings     g_cfg;
+extern std::wstring g_iniPath;
+
+void         LoadSettings();
+void         SaveSettings();
+std::wstring DefaultSaveDir();
+std::wstring BuildSavePath();
+std::wstring ExpandNameTemplate(const std::wstring& tpl);
+void         PerformAfterAction();
+
+// ---------------- 日志 ----------------
+void LogF(const char* fmt, ...);
+void LogMem(const char* tag);
+
+// ---------------- 抓屏 ----------------
+bool CaptureAllMonitors();
+void FreeMonitors();
+COLORREF SamplePixel(POINT v, bool* ok = nullptr);
+int  MonitorIndexAt(POINT v);
+
+// ---------------- 标注 ----------------
+void DrawShape(HDC hdc, const Shape& s, POINT origin);
+void DrawShapes(HDC hdc, POINT origin);
+void UndoShape();
+void RedoShape();
+
+// ---------------- 导出 ----------------
+HBITMAP ComposeSelection(RECT sel, int& w, int& h, void** bits);
+bool CopySelectionToClipboard();
+bool SaveSelectionAs();
+bool SaveSelectionTo(const wchar_t* path);
+
+bool SaveBitsToPng(void* bits, int w, int h, const wchar_t* path);
+bool SaveBitsAs(void* bits, int w, int h);
+bool CopyBitsToClipboard(void* bits, int w, int h, HWND owner);
+
+// ---------------- 贴图 ----------------
+bool PinSelection();        // 合成选区 -> 生成贴图窗口，成功返回 true
+bool PinFromClipboard();    // 剪贴板图片 -> 贴图窗口
+void CloseAllPins();
+int  PinCount();
+
+// ---------------- 覆盖层 ----------------
+void OpenOverlay();
+void CloseOverlay(const char* why);
+void RefreshOverlays();
+void UpdateToolbar();
+void HideToolbar();
+void SetTool(ToolType t);

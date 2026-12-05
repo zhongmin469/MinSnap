@@ -1,0 +1,18 @@
+# build output
+/build/
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.exe
+
+# IDE
+.vscode/
+.vs/
+*.user
+*.suo
+
+# runtime logs
+s0-metrics.log
+s1-metrics.log
