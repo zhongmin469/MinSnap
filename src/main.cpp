@@ -41,9 +41,9 @@ static bool IsAutoStart()
 {
     HKEY k = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return false;
-    wchar_t buf[8] = {};
-    DWORD cb = sizeof(buf), type = 0;
-    LONG r = RegQueryValueExW(k, kRunVal, nullptr, &type, (LPBYTE)buf, &cb);
+    // 只查询存在性与类型，不取数据：给固定小缓冲会返回 ERROR_MORE_DATA 被误判为“未启用”
+    DWORD type = 0, cb = 0;
+    LONG r = RegQueryValueExW(k, kRunVal, nullptr, &type, nullptr, &cb);
     RegCloseKey(k);
     return r == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ);
 }
@@ -226,6 +226,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
 
     LogF("=== S4 start mode=%s ===", g_selftest ? "selftest" : "interactive");
     LoadSettings();
+    LogF("autostart: %s", IsAutoStart() ? "on" : "off");
 
     WNDCLASSEXW wc{ sizeof(wc) };
     g_iconLarge = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
