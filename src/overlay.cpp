@@ -19,13 +19,10 @@ static const wchar_t* kOverlayClass = L"SSOverlayWnd";
 static const wchar_t* kToolbarClass = L"SSToolbarWnd";
 
 static HFONT g_fontLabel = nullptr;
-static HFONT g_fontText  = nullptr;
 static HFONT g_fontIcon  = nullptr;
+static HFONT g_fontTip   = nullptr;
 
-static HDC     g_dimDC  = nullptr;
-static HBITMAP g_dimBmp = nullptr;
-
-static int   g_dragMode = 0;          // 0 none 1 新建 2 移动 3 缩放 4 绘制
+static int   g_dragMode = 0;          // 0 none 1 新建 2 移动 3 缩放 4 绘制 5 拉文本框
 static int   g_dragHandle = -1;
 static POINT g_dragStart{};
 static RECT  g_selStart{};
@@ -42,7 +39,18 @@ static HWND  g_colorbar  = nullptr;       // 颜色 / 线宽面板
 
 static HWND    g_edit = nullptr;
 static WNDPROC g_editProc = nullptr;
-static POINT   g_textAnchor{};
+static RECT    g_editBox{};              // 正在编辑的文本框（虚拟坐标）
+static int     g_editIdx = -1;
+static int     g_editFont = 22;          // 开框时的字号，避免中途改字号影响已输入内容
+
+// 上一帧放大镜占用区域（虚拟坐标），用于局部刷新
+static RECT    g_magAll{};
+static bool    g_magValid = false;
+static bool    g_magSuppress = false;    // 模态对话框期间不画
+
+// 绘制耗时统计
+static double  g_paintSum = 0.0;
+static int     g_paintN   = 0;
 
 static LARGE_INTEGER g_freq{};
 static LARGE_INTEGER g_tHotkey{};
@@ -90,28 +98,66 @@ static POINT ClampPoint(POINT p)
 }
 
 // ---------------- 遮罩 ----------------
-static void EnsureDim()
+// 原来每帧对整屏做 4 次 GdiAlphaBlend（1×1 拉伸），鼠标一动就整屏重算，观感就是“闪”。
+// 改成抓屏后一次性生成压暗副本，绘制时整屏只贴一次，再按选区把原图贴回去。
+static const int kDimKeep = 143;      // 112/255 的黑：保留 56% 亮度
+
+static void BuildDimCache()
 {
-    if (g_dimBmp) return;
-    g_dimDC = CreateCompatibleDC(nullptr);
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth       = 1;
-    bi.bmiHeader.biHeight      = -1;
-    bi.bmiHeader.biPlanes      = 1;
-    bi.bmiHeader.biBitCount    = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    g_dimBmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (bits) ((DWORD*)bits)[0] = 0;
-    if (g_dimBmp) SelectObject(g_dimDC, g_dimBmp);
+    for (auto& m : g_mons) {
+        if (m.dimBmp || !m.dc) continue;
+
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth       = m.w;
+        bi.bmiHeader.biHeight      = -m.h;
+        bi.bmiHeader.biPlanes      = 1;
+        bi.bmiHeader.biBitCount    = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+
+        m.dimBmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &m.dimBits, nullptr, 0);
+        if (!m.dimBmp) continue;
+
+        m.dimDc = CreateCompatibleDC(nullptr);
+        if (!m.dimDc) {
+            DeleteObject(m.dimBmp);
+            m.dimBmp = nullptr;
+            m.dimBits = nullptr;
+            continue;
+        }
+        SelectObject(m.dimDc, m.dimBmp);
+        BitBlt(m.dimDc, 0, 0, m.w, m.h, m.dc, 0, 0, SRCCOPY);
+
+        // 用 GDI 的加速混合铺一层 112/255 的黑，比逐像素循环快得多
+        HDC blackDC = CreateCompatibleDC(nullptr);
+        HBITMAP one = CreateBitmap(1, 1, 1, 32, nullptr);   // 全 0 = 黑
+        HGDIOBJ ob = SelectObject(blackDC, one);
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255 - kDimKeep, 0 };
+        GdiAlphaBlend(m.dimDc, 0, 0, m.w, m.h, blackDC, 0, 0, 1, 1, bf);
+        SelectObject(blackDC, ob);
+        DeleteObject(one);
+        DeleteDC(blackDC);
+        // 贴到窗口时 alpha 不参与拼接（GDI BitBlt），不必再整形
+
+        BYTE* p = (BYTE*)m.dimBits;
+        if (p) {
+            SIZE_T off = ((SIZE_T)(m.h / 2) * m.w + m.w / 2) * 4;
+            LogF("dim cache %dx%d dc=%p mid=%02X%02X%02X", m.w, m.h, m.dimDc,
+                 p[off + 2], p[off + 1], p[off + 0]);
+        }
+    }
 }
 
-static void DimRect(HDC hdc, RECT r)
+// 从压暗层里抠回一块原图（局部清零）
+static void BlitLit(HDC hdc, const MonitorGrab& m, int x, int y, int w, int h)
 {
-    if (r.right <= r.left || r.bottom <= r.top) return;
-    BLENDFUNCTION bf{ AC_SRC_OVER, 0, 112, 0 };
-    GdiAlphaBlend(hdc, r.left, r.top, r.right - r.left, r.bottom - r.top, g_dimDC, 0, 0, 1, 1, bf);
+    if (w <= 0 || h <= 0) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > m.w) w = m.w - x;
+    if (y + h > m.h) h = m.h - y;
+    if (w <= 0 || h <= 0) return;
+    BitBlt(hdc, x, y, w, h, m.dc, x, y, SRCCOPY);
 }
 
 // ---------------- 文字标签 ----------------
@@ -161,59 +207,128 @@ static void DrawFrame(HDC hdc, RECT r, bool handles)
 }
 
 // ---------------- 放大镜 ----------------
-static void DrawMagnifier(HDC hdc, int idx, POINT cursor)
+// 16×16 源像素、每像素 5px → 80px 见方；带像素网格并高亮光标所在那一个像素
+static const int MAG_CELL = 5;
+static const int MAG_SRC  = 16;
+static const int MAG_BOX  = MAG_CELL * MAG_SRC;
+static const int MAG_GAP  = 18;
+
+struct MagInfo {
+    bool  shown = false;
+    RECT  box{};
+    RECT  label{};
+    RECT  all{};       // box + label 的并集（虚拟坐标），用于局部刷新
+};
+
+static void MagText(int idx, POINT cursor, wchar_t* txt, int cch)
 {
-    const MonitorGrab& m = g_mons[idx];
-    const int BOX = 120;
-    const int SRC = 15;
-    const int zoom = 3;
-
-    POINT lp{ cursor.x - m.rect.left, cursor.y - m.rect.top };
-    int bx = lp.x + 24;
-    int by = lp.y - BOX - 24;
-    if (by < 8) by = lp.y + 24;
-    if (bx + BOX > m.w - 8) bx = lp.x - BOX - 24;
-    if (bx < 8) bx = 8;
-
-    int sx = (int)std::max<LONG>(0, std::min<LONG>(lp.x - SRC / 2, m.w - SRC));
-    int sy = (int)std::max<LONG>(0, std::min<LONG>(lp.y - SRC / 2, m.h - SRC));
-
-    SetStretchBltMode(hdc, COLORONCOLOR);
-    StretchBlt(hdc, bx, by, BOX, BOX, m.dc, sx, sy, SRC, SRC, SRCCOPY);
-
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    Rectangle(hdc, bx, by, bx + BOX, by + BOX);
-    SelectObject(hdc, oldBrush);
-    SelectObject(hdc, oldPen);
-    DeleteObject(pen);
-
-    // 中心十字
-    HPEN cross = CreatePen(PS_SOLID, 1, RGB(255, 120, 120));
-    SelectObject(hdc, cross);
-    MoveToEx(hdc, bx + BOX / 2 - 5, by + BOX / 2, nullptr);
-    LineTo(hdc, bx + BOX / 2 + 5, by + BOX / 2);
-    MoveToEx(hdc, bx + BOX / 2, by + BOX / 2 - 5, nullptr);
-    LineTo(hdc, bx + BOX / 2, by + BOX / 2 + 5);
-    SelectObject(hdc, oldPen);
-    DeleteObject(cross);
-
     bool ok = false;
     COLORREF c = SamplePixel(cursor, &ok);
-    wchar_t txt[64];
-    if (ok) swprintf_s(txt, L"#%02X%02X%02X   %d,%d", GetRValue(c), GetGValue(c), GetBValue(c), cursor.x, cursor.y);
-    else    swprintf_s(txt, L"%d,%d", cursor.x, cursor.y);
+    if (ok) swprintf_s(txt, cch, L"#%02X%02X%02X   %d, %d", GetRValue(c), GetGValue(c), GetBValue(c), cursor.x, cursor.y);
+    else    swprintf_s(txt, cch, L"%d, %d", cursor.x, cursor.y);
+}
 
-    int lw = 0;
-    if (g_fontLabel) {
-        HGDIOBJ of = SelectObject(hdc, g_fontLabel);
-        SIZE sz{};
-        GetTextExtentPoint32W(hdc, txt, (int)wcslen(txt), &sz);
-        lw = sz.cx + 14;
-        SelectObject(hdc, of);
+static MagInfo MagnifierGeom(int idx, POINT cursor)
+{
+    MagInfo g;
+    if (idx < 0 || idx >= (int)g_mons.size() || !g_fontLabel) return g;
+    const MonitorGrab& m = g_mons[idx];
+
+    POINT lp{ cursor.x - m.rect.left, cursor.y - m.rect.top };
+    int bx = lp.x + MAG_GAP;
+    int by = lp.y - MAG_BOX - MAG_GAP;
+    if (by < 8) by = lp.y + MAG_GAP;
+    if (bx + MAG_BOX > m.w - 8) bx = lp.x - MAG_BOX - MAG_GAP;
+    if (bx < 8) bx = 8;
+    if (bx + MAG_BOX > m.w - 4) bx = m.w - MAG_BOX - 4;
+    if (by + MAG_BOX + 26 > m.h) by = m.h - MAG_BOX - 26;
+    if (by < 4) by = 4;
+
+    wchar_t txt[64];
+    MagText(idx, cursor, txt, 64);
+
+    HDC dc = GetDC(nullptr);
+    SIZE sz{};
+    HGDIOBJ of = SelectObject(dc, g_fontLabel);
+    GetTextExtentPoint32W(dc, txt, (int)wcslen(txt), &sz);
+    SelectObject(dc, of);
+    ReleaseDC(nullptr, dc);
+
+    int lw = sz.cx + 14, lh = sz.cy + 8;
+    if (bx + lw > m.w - 4) bx = std::max(4, m.w - lw - 4);
+
+    g.shown = true;
+    g.box   = RECT{ bx, by, bx + MAG_BOX, by + MAG_BOX };
+    g.label = RECT{ bx, by + MAG_BOX + 5, bx + lw, by + MAG_BOX + 5 + lh };
+
+    g.all = g.box;
+    UnionRect(&g.all, &g.all, &g.label);
+    // 换算到虚拟坐标并留 3px 余量
+    OffsetRect(&g.all, m.rect.left, m.rect.top);
+    InflateRect(&g.all, 3, 3);
+    return g;
+}
+
+static void DrawMagnifier(HDC hdc, int idx, POINT cursor, const MagInfo& mi)
+{
+    if (!mi.shown) return;
+    const MonitorGrab& m = g_mons[idx];
+
+    POINT lp{ cursor.x - m.rect.left, cursor.y - m.rect.top };
+    int bx = mi.box.left, by = mi.box.top;
+
+    int sx = (int)std::max<LONG>(0, std::min<LONG>(lp.x - MAG_SRC / 2, m.w - MAG_SRC));
+    int sy = (int)std::max<LONG>(0, std::min<LONG>(lp.y - MAG_SRC / 2, m.h - MAG_SRC));
+
+    // 邻居像素块状放大，保持原始锐利度
+    SetStretchBltMode(hdc, COLORONCOLOR);
+    StretchBlt(hdc, bx, by, MAG_BOX, MAG_BOX, m.dc, sx, sy, MAG_SRC, MAG_SRC, SRCCOPY);
+
+    // 像素网格
+    HPEN grid = CreatePen(PS_SOLID, 1, RGB(64, 66, 72));
+    HGDIOBJ op = SelectObject(hdc, grid);
+    for (int i = 1; i < MAG_SRC; ++i) {
+        int x = bx + i * MAG_CELL;
+        MoveToEx(hdc, x, by, nullptr);
+        LineTo(hdc, x, by + MAG_BOX);
+        int y = by + i * MAG_CELL;
+        MoveToEx(hdc, bx, y, nullptr);
+        LineTo(hdc, bx + MAG_BOX, y);
     }
-    DrawLabelBox(hdc, bx + BOX - (lw > BOX ? BOX : lw), by + BOX + 6, txt, g_fontLabel);
+    SelectObject(hdc, op);
+    DeleteObject(grid);
+
+    // 光标所在那一个像素：白底 + 红框，一眼能看出是哪一格
+    int cx0 = bx + (MAG_SRC / 2) * MAG_CELL;
+    int cy0 = by + (MAG_SRC / 2) * MAG_CELL;
+    HPEN white = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+    op = SelectObject(hdc, white);
+    HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    Rectangle(hdc, cx0 - 1, cy0 - 1, cx0 + MAG_CELL + 1, cy0 + MAG_CELL + 1);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(white);
+
+    HPEN red = CreatePen(PS_SOLID, 2, RGB(255, 82, 82));
+    op = SelectObject(hdc, red);
+    ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    Rectangle(hdc, cx0 + 1, cy0 + 1, cx0 + MAG_CELL - 1, cy0 + MAG_CELL - 1);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(red);
+
+    // 外框
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+    op = SelectObject(hdc, pen);
+    ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    Rectangle(hdc, bx, by, bx + MAG_BOX, by + MAG_BOX);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(pen);
+
+    wchar_t txt[64];
+    MagText(idx, cursor, txt, 64);
+    DrawLabelBox(hdc, mi.label.left, mi.label.top, txt, g_fontLabel);
 }
 
 // ---------------- 窗口边界识别 ----------------
@@ -284,16 +399,26 @@ static const COLORREF kPalette[6] = {
     RGB(47, 111, 237), RGB(255, 255, 255), RGB(24, 24, 26)
 };
 static const int kWidths[3] = { 2, 4, 6 };
+static const int kFontSizes[4] = { 16, 22, 30, 40 };
 
 static const int CB_SW = 22, CB_GAP = 6, CB_PAD = 8, CB_H = 34;
+static const int CB_AW = 30, CB_AGAP = 4;      // 字号格子
 
-static int CbarWidth()
+static int CbarBaseWidth()
 {
     return CB_PAD * 2 + (6 * (CB_SW + CB_GAP) - CB_GAP) + 10 + (3 * (CB_SW + CB_GAP) - CB_GAP);
 }
 
 static int SwatchX(int i) { return CB_PAD + i * (CB_SW + CB_GAP); }
 static int WidthX(int j)  { return CB_PAD + (6 * (CB_SW + CB_GAP) - CB_GAP) + 10 + j * (CB_SW + CB_GAP); }
+static int SizeX(int j)   { return WidthX(0) + 3 * (CB_SW + CB_GAP) - CB_GAP + 14 + j * (CB_AW + CB_AGAP); }
+
+static int CbarWidth()
+{
+    int w = CbarBaseWidth();
+    if (g_tool == T_TEXT) w += 14 + 4 * (CB_AW + CB_AGAP) - CB_AGAP;
+    return w;
+}
 
 static void PaintColorbar(HWND hwnd, HDC hdc)
 {
@@ -343,6 +468,35 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         SelectObject(hdc, op2);
         DeleteObject(p);
     }
+
+    // 文字工具时追加字号选择
+    if (g_tool == T_TEXT) {
+        HPEN sp = CreatePen(PS_SOLID, 1, RGB(66, 69, 76));
+        HGDIOBJ op2 = SelectObject(hdc, sp);
+        MoveToEx(hdc, SizeX(0) - 8, 7, nullptr);
+        LineTo(hdc, SizeX(0) - 8, CB_H - 7);
+        SelectObject(hdc, op2);
+        DeleteObject(sp);
+
+        for (int j = 0; j < 4; ++j) {
+            RECT r{ SizeX(j), 4, SizeX(j) + CB_AW, CB_H - 4 };
+            if (g_fontH == kFontSizes[j]) {
+                HBRUSH b = CreateSolidBrush(RGB(47, 111, 237));
+                HGDIOBJ ob2 = SelectObject(hdc, b);
+                HGDIOBJ op3 = SelectObject(hdc, GetStockObject(NULL_PEN));
+                RoundRect(hdc, r.left, r.top, r.right, r.bottom, 5, 5);
+                SelectObject(hdc, op3);
+                SelectObject(hdc, ob2);
+                DeleteObject(b);
+            }
+            HFONT f = TextFont(11 + j * 3);
+            HGDIOBJ of = SelectObject(hdc, f);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(240, 240, 240));
+            DrawTextW(hdc, L"A", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(hdc, of);
+        }
+    }
 }
 
 static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -366,6 +520,7 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW) {
                 g_color = kPalette[i];
                 LogF("color -> %06X", (unsigned)g_color);
+                if (g_edit) { InvalidateRect(g_edit, nullptr, TRUE); SetFocus(g_edit); }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -376,6 +531,23 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 LogF("width -> %d", g_width);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
+            }
+        }
+        if (g_tool == T_TEXT) {
+            for (int j = 0; j < 4; ++j) {
+                if (x >= SizeX(j) && x < SizeX(j) + CB_AW) {
+                    g_fontH = kFontSizes[j];
+                    LogF("font -> %d", g_fontH);
+                    // 正在输入文字时，改字号即时生效，不必先提交
+                    if (g_edit) {
+                        g_editFont = g_fontH;
+                        SendMessageW(g_edit, WM_SETFONT, (WPARAM)TextFont(g_fontH), TRUE);
+                        InvalidateRect(g_edit, nullptr, TRUE);
+                        SetFocus(g_edit);
+                    }
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
             }
         }
         return 0;
@@ -389,17 +561,58 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 // ---------------- 覆盖层绘制 ----------------
+static bool ShouldShowMag(POINT cursor)
+{
+    if (g_magSuppress) return false;
+    if (g_edit) return false;                 // 正在输入文字时不挡视线
+    if (!g_hasSel) return true;
+    return g_dragMode == 0 && g_tool == T_NONE;
+}
+
+static void InvalidateVirt(RECT v)
+{
+    for (int i = 0; i < (int)g_mons.size() && i < (int)g_overlays.size(); ++i) {
+        RECT in;
+        if (!IntersectRect(&in, &v, &g_mons[i].rect)) continue;
+        RECT lc{ in.left - g_mons[i].rect.left, in.top - g_mons[i].rect.top,
+                 in.right - g_mons[i].rect.left, in.bottom - g_mons[i].rect.top };
+        HWND h = g_overlays[i];
+        if (IsWindow(h)) InvalidateRect(h, &lc, FALSE);
+    }
+}
+
+// 光标移动时只刷新“放大镜旧位置 + 新位置”，不再整屏重绘
+static void RefreshCursorVisual()
+{
+    POINT p{};
+    GetCursorPos(&p);
+
+    if (g_magValid) {
+        InvalidateVirt(g_magAll);
+        g_magValid = false;
+    }
+
+    int mi = MonitorIndexAt(p);
+    if (mi < 0 || !ShouldShowMag(p)) return;
+
+    MagInfo g = MagnifierGeom(mi, p);
+    if (!g.shown) return;
+    InvalidateVirt(g.all);
+    g_magAll   = g.all;
+    g_magValid = true;
+}
+
 static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
 {
     const MonitorGrab& m = g_mons[idx];
-    BitBlt(hdc, 0, 0, m.w, m.h, m.dc, 0, 0, SRCCOPY);
 
-    EnsureDim();
+    // 底：整屏压暗副本（一次 BitBlt，取代原来的逐帧多次 AlphaBlend）
+    if (m.dimDc) BitBlt(hdc, 0, 0, m.w, m.h, m.dimDc, 0, 0, SRCCOPY);
+    else         BitBlt(hdc, 0, 0, m.w, m.h, m.dc,    0, 0, SRCCOPY);
+
     POINT cursor{};
     GetCursorPos(&cursor);
     bool cursorHere = (MonitorIndexAt(cursor) == idx);
-
-    RECT full{ 0, 0, m.w, m.h };
 
     if (!g_hasSel) {
         if (g_haveHover) {
@@ -408,11 +621,8 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
             RECT hc{ std::max<LONG>(0, hs.left), std::max<LONG>(0, hs.top),
                      std::min<LONG>(m.w, hs.right), std::min<LONG>(m.h, hs.bottom) };
 
-            DimRect(hdc, RECT{ 0, 0, m.w, hc.top });
-            DimRect(hdc, RECT{ 0, hc.bottom, m.w, m.h });
-            DimRect(hdc, RECT{ 0, hc.top, hc.left, hc.bottom });
-            DimRect(hdc, RECT{ hc.right, hc.top, m.w, hc.bottom });
-
+            // 把要选的窗口从压暗层里“点亮”
+            BlitLit(hdc, m, hc.left, hc.top, hc.right - hc.left, hc.bottom - hc.top);
             DrawFrame(hdc, hs, false);
 
             POINT tl{ g_hoverRect.left, g_hoverRect.top };
@@ -426,21 +636,17 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
                 if (y < 4) y = hs.top + 6;
                 DrawLabelBox(hdc, x, y, txt, g_fontLabel);
             }
-        } else {
-            DimRect(hdc, full);
-
-            if (idx == 0) {
-                const wchar_t* hint = L"拖拽选择区域    悬停单击选窗口    Enter 复制    Ctrl+S 保存    Esc 取消";
-                int tw = 0;
-                HGDIOBJ of = SelectObject(hdc, g_fontLabel);
-                SIZE sz{};
-                GetTextExtentPoint32W(hdc, hint, (int)wcslen(hint), &sz);
-                tw = sz.cx + 14;
-                SelectObject(hdc, of);
-                DrawLabelBox(hdc, (m.w - tw) / 2, 48, hint, g_fontLabel);
-            }
+        } else if (idx == 0) {
+            const wchar_t* hint = L"拖拽选择区域    悬停单击选窗口    Enter 复制    Ctrl+S 保存    Esc 取消";
+            int tw = 0;
+            HGDIOBJ of = SelectObject(hdc, g_fontLabel);
+            SIZE sz{};
+            GetTextExtentPoint32W(hdc, hint, (int)wcslen(hint), &sz);
+            tw = sz.cx + 14;
+            SelectObject(hdc, of);
+            DrawLabelBox(hdc, (m.w - tw) / 2, 48, hint, g_fontLabel);
         }
-        if (cursorHere) DrawMagnifier(hdc, idx, cursor);
+        if (cursorHere && ShouldShowMag(cursor)) DrawMagnifier(hdc, idx, cursor, MagnifierGeom(idx, cursor));
         return;
     }
 
@@ -449,18 +655,45 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
     RECT lsClipped{ std::max<LONG>(0, ls.left), std::max<LONG>(0, ls.top),
                     std::min<LONG>(m.w, ls.right), std::min<LONG>(m.h, ls.bottom) };
 
-    DimRect(hdc, RECT{ 0, 0, m.w, std::max<LONG>(0, lsClipped.top) });
-    DimRect(hdc, RECT{ 0, lsClipped.bottom, m.w, m.h });
-    DimRect(hdc, RECT{ 0, lsClipped.top, lsClipped.left, lsClipped.bottom });
-    DimRect(hdc, RECT{ lsClipped.right, lsClipped.top, m.w, lsClipped.bottom });
+    // 选区恢复原亮度
+    BlitLit(hdc, m, lsClipped.left, lsClipped.top,
+            lsClipped.right - lsClipped.left, lsClipped.bottom - lsClipped.top);
 
     // 标注裁剪在选区内
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, lsClipped.left, lsClipped.top, lsClipped.right, lsClipped.bottom);
     DrawShapes(hdc, POINT{ m.rect.left, m.rect.top });
+
+    // 正在拉文本框时给个虚线预览
+    if (g_dragMode == 5 && g_pendingActive) {
+        HPEN dash = CreatePen(PS_DASH, 1, RGB(47, 111, 237));
+        HGDIOBJ op = SelectObject(hdc, dash);
+        HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        RECT r{ std::min(g_pending.a.x, g_pending.b.x) - m.rect.left,
+                std::min(g_pending.a.y, g_pending.b.y) - m.rect.top,
+                std::max(g_pending.a.x, g_pending.b.x) - m.rect.left,
+                std::max(g_pending.a.y, g_pending.b.y) - m.rect.top };
+        Rectangle(hdc, r.left, r.top, r.right, r.bottom);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(dash);
+    }
     RestoreDC(hdc, saved);
 
     DrawFrame(hdc, ls, g_dragMode == 0);
+
+    // 文本框编辑态描边（EDIT 内缩 2px，边框落在父窗口上）
+    if (g_edit && g_editIdx == idx) {
+        RECT r{ g_editBox.left - m.rect.left, g_editBox.top - m.rect.top,
+                g_editBox.right - m.rect.left, g_editBox.bottom - m.rect.top };
+        HPEN bp = CreatePen(PS_SOLID, 1, RGB(47, 111, 237));
+        HGDIOBJ op = SelectObject(hdc, bp);
+        HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, r.left, r.top, r.right, r.bottom);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(bp);
+    }
 
     // 尺寸标签只画在选区左上角所在屏
     RECT monitor = m.rect;
@@ -473,7 +706,7 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
         DrawLabelBox(hdc, x, y, txt, g_fontLabel);
     }
 
-    if (cursorHere && g_dragMode != 4 && g_tool == T_NONE) DrawMagnifier(hdc, idx, cursor);
+    if (cursorHere && ShouldShowMag(cursor)) DrawMagnifier(hdc, idx, cursor, MagnifierGeom(idx, cursor));
 }
 
 // ---------------- 命中测试 ----------------
@@ -513,24 +746,47 @@ static void ApplyResize(POINT p)
 }
 
 // ---------------- 文字输入 ----------------
+static void ClampToSel(RECT& r)
+{
+    r.left   = std::max(r.left, g_sel.left);
+    r.top    = std::max(r.top, g_sel.top);
+    r.right  = std::min(r.right, g_sel.right);
+    r.bottom = std::min(r.bottom, g_sel.bottom);
+    if (r.right - r.left < 12) r.right = std::min<LONG>(g_sel.right, r.left + 12);
+    if (r.bottom - r.top < 12) r.bottom = std::min<LONG>(g_sel.bottom, r.top + 12);
+}
+
 static void CommitText()
 {
     if (!g_edit) return;
     HWND h = g_edit;
     g_edit = nullptr;
 
-    wchar_t buf[512]{};
-    GetWindowTextW(h, buf, 512);
-    DestroyWindow(h);
+    wchar_t buf[2048]{};
+    GetWindowTextW(h, buf, 2048);
 
-    if (buf[0]) {
+    RECT box = g_editBox;
+    int  fh  = g_editFont;
+
+    DestroyWindow(h);
+    g_editIdx = -1;
+
+    std::wstring t = buf;
+    while (!t.empty() && (t.back() == L'\r' || t.back() == L'\n' || t.back() == L' ' || t.back() == L'\t'))
+        t.pop_back();
+
+    if (!t.empty()) {
         Shape s;
         s.type  = T_TEXT;
         s.color = g_color;
-        s.a     = g_textAnchor;
-        s.text  = buf;
+        s.fontH = fh;
+        s.a = POINT{ box.left,  box.top };
+        s.b = POINT{ box.right, box.bottom };
+        s.text = t;
         g_shapes.push_back(s);
         g_redo.clear();
+        LogF("text: %d chars, font %d, box %ldx%ld", (int)t.size(), fh,
+             box.right - box.left, box.bottom - box.top);
     }
     RefreshOverlays();
     UpdateToolbar();
@@ -541,6 +797,7 @@ static void CancelText()
     if (!g_edit) return;
     HWND h = g_edit;
     g_edit = nullptr;
+    g_editIdx = -1;
     DestroyWindow(h);
     RefreshOverlays();
 }
@@ -548,38 +805,81 @@ static void CancelText()
 static LRESULT CALLBACK EditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_KEYDOWN) {
-        if (w == VK_RETURN) { CommitText(); return 0; }
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         if (w == VK_ESCAPE) { CancelText(); return 0; }
+        if (w == VK_RETURN && ctrl) { CommitText(); return 0; }   // 普通 Enter 换行
     }
-    if (m == WM_KILLFOCUS) CommitText();
+    // 焦点跑到自己的工具栏 / 色板上（改字号、改颜色）时不算结束输入
+    if (m == WM_KILLFOCUS) {
+        HWND nf = (HWND)l;
+        DWORD pid = 0;
+        if (nf) GetWindowThreadProcessId(nf, &pid);
+        // nf==NULL：点到工具栏/色板这类不激活窗口，焦点被系统清空，不算结束输入
+        if (nf && pid != GetCurrentProcessId()) CommitText();
+    }
     return CallWindowProcW(g_editProc, h, m, w, l);
 }
 
-static void StartTextEdit(HWND owner, POINT vp)
+// 在 boxVirt 处开一个多行输入框（内缩 2px，边框由父窗口绘制）
+static void StartTextEdit(HWND owner, RECT boxVirt)
 {
     CommitText();
     int idx = (int)GetWindowLongPtrW(owner, GWLP_USERDATA);
     if (idx < 0 || idx >= (int)g_mons.size()) return;
     const MonitorGrab& m = g_mons[idx];
 
-    g_textAnchor = vp;
-    int lx = vp.x - m.rect.left;
-    int ly = vp.y - m.rect.top;
-    int w = std::min(260, m.w - lx - 4);
-    if (w < 80) w = 80;
+    ClampToSel(boxVirt);
+    g_editBox  = boxVirt;
+    g_editIdx  = idx;
+    g_editFont = g_fontH;
+
+    int lx = boxVirt.left - m.rect.left + 2;
+    int ly = boxVirt.top - m.rect.top + 2;
+    int lw = (boxVirt.right - boxVirt.left) - 4;
+    int lh = (boxVirt.bottom - boxVirt.top) - 4;
+    if (lw < 16) lw = 16;
+    if (lh < 16) lh = 16;
 
     g_edit = CreateWindowExW(0, L"EDIT", L"",
-                             WS_CHILD | WS_VISIBLE | ES_LEFT | ES_AUTOHSCROLL,
-                             lx, ly, w, 26, owner, (HMENU)1,
+                             WS_CHILD | WS_VISIBLE | ES_LEFT | ES_MULTILINE |
+                             ES_AUTOVSCROLL | ES_NOHIDESEL | ES_WANTRETURN,
+                             lx, ly, lw, lh, owner, (HMENU)1001,
                              GetModuleHandleW(nullptr), nullptr);
-    if (!g_edit) return;
+    if (!g_edit) { g_editIdx = -1; return; }
 
-    SendMessageW(g_edit, WM_SETFONT, (WPARAM)g_fontText, TRUE);
+    SendMessageW(g_edit, WM_SETFONT, (WPARAM)TextFont(g_editFont), TRUE);
+    SendMessageW(g_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(2, 2));
+    SendMessageW(g_edit, EM_SETLIMITTEXT, 2000, 0);
     g_editProc = (WNDPROC)SetWindowLongPtrW(g_edit, GWLP_WNDPROC, (LONG_PTR)EditProc);
     SetFocus(g_edit);
+    HideToolbar();                 // 输入时收起工具栏，避免挡住文本框
+    InvalidateRect(owner, nullptr, FALSE);
+    LogF("text edit: box %ldx%ld font %d", boxVirt.right - boxVirt.left,
+         boxVirt.bottom - boxVirt.top, g_editFont);
 }
 
 // ---------------- 覆盖层窗口过程 ----------------
+// 另存为：覆盖层是 TOPMOST，保存框必须指定 owner 且临时把覆盖层降级，否则会被压在下面看不见
+static bool SaveWithDialog(HWND owner)
+{
+    HideToolbar();
+    g_magSuppress = true;          // 模态期间不画放大镜，免得贴在对话框上面
+    RefreshOverlays();
+
+    // 对话框以覆盖层为 owner，会插在 owner 之上，冻结画面不用撤 topmost
+    bool ok = SaveSelectionAs(owner);
+
+    if (owner && IsWindow(owner)) SetForegroundWindow(owner);
+    g_magSuppress = false;
+    RefreshOverlays();
+    UpdateToolbar();
+
+    // 另存为会临时把 shell 命名空间加载进来，收尾把工作集还回去
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+    LogMem("after save dialog");
+    return ok;
+}
+
 static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     int idx = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -588,9 +888,12 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
+        double t0 = NowMs();
         HDC hdc = BeginPaint(hwnd, &ps);
         if (idx >= 0 && idx < (int)g_mons.size()) DrawOverlay(hwnd, hdc, idx);
         EndPaint(hwnd, &ps);
+        g_paintSum += NowMs() - t0;
+        ++g_paintN;
 
         if (g_firstPaint) {
             g_firstPaint = false;
@@ -610,7 +913,13 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_LBUTTONDOWN: {
 
-        CommitText();
+        // 正在输入文字时，点一下只负责“结束输入”，不再顺手开始新的动作
+        if (g_edit) {
+            CommitText();
+            SetFocus(hwnd);
+            return 0;
+        }
+
         SetFocus(hwnd);
         g_activeOverlay = hwnd;
         SetCapture(hwnd);
@@ -630,9 +939,17 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         } else if (g_tool != T_NONE) {
             if (PtInRect(&g_sel, p)) {
                 if (g_tool == T_TEXT) {
-                    ReleaseCapture();
-                    g_dragMode = 0;
-                    StartTextEdit(hwnd, p);
+                    // 文本：按下后拖出文本框，松手才进输入
+                    g_dragMode = 5;
+                    g_pending.type   = T_TEXT;
+                    g_pending.a      = p;
+                    g_pending.b      = p;
+                    g_pending.color  = g_color;
+                    g_pending.fontH  = g_fontH;
+                    g_pending.width  = g_width;
+                    g_pending.pts.clear();
+                    g_pendingActive  = true;
+                    HideToolbar();
                 } else {
                     g_dragMode = 4;
                     g_pending.type  = g_tool;
@@ -706,9 +1023,17 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             g_pending.b = q;
             RefreshOverlays();
+        } else if (g_dragMode == 5) {
+            POINT q = ClampPoint(p);
+            q.x = std::max(g_sel.left, std::min<LONG>(q.x, g_sel.right));
+            q.y = std::max(g_sel.top,  std::min<LONG>(q.y, g_sel.bottom));
+            g_pending.b = q;
+            RefreshOverlays();
         } else {
-            if (!g_hasSel) UpdateHover();
-            RefreshOverlays();      // 刷新放大镜 / 悬停高亮
+            bool hoverChanged = false;
+            if (!g_hasSel) hoverChanged = UpdateHover();
+            if (hoverChanged) RefreshOverlays();   // 悬停窗口变了才整屏刷
+            else RefreshCursorVisual();            // 否则只刷放大镜那一小块
         }
         return 0;
     }
@@ -747,6 +1072,28 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_redo.clear();
             }
             g_pendingActive = false;
+        } else if (g_dragMode == 5) {
+            POINT q = ClampPoint(p);
+            q.x = std::max(g_sel.left, std::min<LONG>(q.x, g_sel.right));
+            q.y = std::max(g_sel.top,  std::min<LONG>(q.y, g_sel.bottom));
+            g_pending.b = q;
+
+            RECT box = Normalize(g_pending.a, g_pending.b);
+            // 只点了一下没拖：给一个默认大小的文本框
+            if (box.right - box.left < 40 || box.bottom - box.top < 18) {
+                box.left = std::min<LONG>(g_pending.a.x, g_sel.right - 12);
+                box.top  = std::min<LONG>(g_pending.a.y, g_sel.bottom - 12);
+                box.right  = box.left + 260;
+                box.bottom = box.top + (int)(g_fontH * 2.4) + 6;
+                ClampToSel(box);
+            }
+            g_pendingActive = false;
+            g_dragMode = 0;
+            g_dragHandle = -1;
+            StartTextEdit(hwnd, box);
+            RefreshOverlays();
+            UpdateToolbar();
+            return 0;
         }
 
         g_dragMode = 0;
@@ -763,6 +1110,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN: {
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (g_edit) CommitText();      // 焦点被清空后仍能靠键盘收尾
 
         if (wp == VK_ESCAPE) {
             if (g_tool != T_NONE) { SetTool(T_NONE); UpdateToolbar(); return 0; }
@@ -782,9 +1130,9 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (ctrl && (wp == 'S')) {
-            bool ok = SaveSelectionAs();
+            bool ok = SaveWithDialog(hwnd);
             LogF("save %s", ok ? "ok" : "cancel/fail");
-            PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after save");
+            if (ok) PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after save");
             return 0;
         }
         if (ctrl && (wp == 'Z')) { UndoShape(); RefreshOverlays(); return 0; }
@@ -807,7 +1155,9 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_CTLCOLOREDIT: {
         HDC hdc = (HDC)wp;
-        SetTextColor(hdc, RGB(255, 255, 255));
+        // 输入时就用最终颜色，所见即所得；颜色太暗时退回白色免得看不见
+        int lum = (GetRValue(g_color) * 299 + GetGValue(g_color) * 587 + GetBValue(g_color) * 114) / 1000;
+        SetTextColor(hdc, lum < 70 ? RGB(255, 255, 255) : g_color);
         SetBkColor(hdc, RGB(30, 32, 36));
         static HBRUSH br = CreateSolidBrush(RGB(30, 32, 36));
         return (LRESULT)br;
@@ -850,6 +1200,38 @@ static int ButtonAt(int x, int y)
     return -1;
 }
 
+// 实心三角箭头（tip 为尖端，ang 为指向，屏幕坐标）
+static void FillTri(HDC hdc, POINT tip, double ang, int size, COLORREF col)
+{
+    double ux = cos(ang), uy = sin(ang);
+    double px = -uy, py = ux;
+    POINT p1{ (LONG)(tip.x - ux * size + px * size * 0.62),
+              (LONG)(tip.y - uy * size + py * size * 0.62) };
+    POINT p2{ (LONG)(tip.x - ux * size - px * size * 0.62),
+              (LONG)(tip.y - uy * size - py * size * 0.62) };
+    HBRUSH br = CreateSolidBrush(col);
+    HGDIOBJ ob = SelectObject(hdc, br);
+    HGDIOBJ op = SelectObject(hdc, GetStockObject(NULL_PEN));
+    POINT tri[3]{ tip, p1, p2 };
+    Polygon(hdc, tri, 3);
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
+    DeleteObject(br);
+}
+
+// 顶部半圆弧，撤销/重做共用
+static void ArcTop(HDC hdc, int cx, int cy, int r, double a0, double a1)
+{
+    const int seg = 18;
+    POINT pts[seg + 1];
+    for (int i = 0; i <= seg; ++i) {
+        double a = (a0 + (a1 - a0) * i / seg) * 3.14159265358979 / 180.0;
+        pts[i].x = (LONG)(cx + r * cos(a));
+        pts[i].y = (LONG)(cy + r * sin(a));
+    }
+    Polyline(hdc, pts, seg + 1);
+}
+
 static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
 {
     HPEN pen = CreatePen(PS_SOLID, 2, col);
@@ -859,27 +1241,37 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
 
     switch (idx) {
     case 0:     // 矩形
-        Rectangle(hdc, cx - s, cy - s, cx + s, cy + s);
+        RoundRect(hdc, cx - s, cy - s, cx + s, cy + s, 4, 4);
         break;
     case 1:     // 椭圆
         Ellipse(hdc, cx - s, cy - s, cx + s, cy + s);
         break;
-    case 2: {   // 箭头
-        MoveToEx(hdc, cx - s, cy + s, nullptr);
+    case 2: {   // 箭头：杆 + 实心箭头
+        MoveToEx(hdc, cx - s + 1, cy + s - 1, nullptr);
         LineTo(hdc, cx + s - 1, cy - s + 1);
-        MoveToEx(hdc, cx + s - 1, cy - s + 1, nullptr);
-        LineTo(hdc, cx + s - 7, cy - s + 1);
-        MoveToEx(hdc, cx + s - 1, cy - s + 1, nullptr);
-        LineTo(hdc, cx + s - 1, cy - s + 7);
+        FillTri(hdc, POINT{ cx + s,     cy - s     }, -45.0 * 3.14159265 / 180.0, 11, col);
         break;
     }
     case 3:     // 直线
         MoveToEx(hdc, cx - s, cy + s, nullptr);
         LineTo(hdc, cx + s, cy - s);
         break;
-    case 4: {   // 画笔
-        POINT pts[5] = { {cx - s, cy + s}, {cx - 3, cy - 2}, {cx, cy + 2}, {cx + 3, cy - 4}, {cx + s, cy - s} };
-        Polyline(hdc, pts, 5);
+    case 4: {   // 画笔：笔杆 + 笔尖
+        MoveToEx(hdc, cx - 4, cy + 4, nullptr);
+        LineTo(hdc, cx + 4, cy - 4);
+        MoveToEx(hdc, cx - 2, cy + 6, nullptr);
+        LineTo(hdc, cx + 6, cy - 2);
+        MoveToEx(hdc, cx + 5, cy - 5, nullptr);
+        LineTo(hdc, cx + 7, cy - 7);
+        // 笔尖
+        POINT nib[3] = { { cx - s, cy + s }, { cx - 5, cy + 2 }, { cx - 2, cy + 5 } };
+        HBRUSH b = CreateSolidBrush(col);
+        HGDIOBJ ob2 = SelectObject(hdc, b);
+        HGDIOBJ op2 = SelectObject(hdc, GetStockObject(NULL_PEN));
+        Polygon(hdc, nib, 3);
+        SelectObject(hdc, op2);
+        SelectObject(hdc, ob2);
+        DeleteObject(b);
         break;
     }
     case 5: {   // 文字
@@ -891,43 +1283,52 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
         SelectObject(hdc, of);
         break;
     }
-    case 6: {   // 马赛克
+    case 6: {   // 马赛克：3×3 棋盘格
         HBRUSH br = CreateSolidBrush(col);
         HGDIOBJ ob2 = SelectObject(hdc, br);
         HGDIOBJ op2 = SelectObject(hdc, GetStockObject(NULL_PEN));
-        for (int i = 0; i < 2; ++i)
-            for (int j = 0; j < 2; ++j)
-                Rectangle(hdc, cx - s + i * 8, cy - s + j * 8, cx - s + i * 8 + 5, cy - s + j * 8 + 5);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                if ((i + j) % 2 == 0)
+                    Rectangle(hdc, cx - s + i * 5, cy - s + j * 5,
+                              cx - s + i * 5 + 5, cy - s + j * 5 + 5);
         SelectObject(hdc, op2);
         SelectObject(hdc, ob2);
         DeleteObject(br);
         break;
     }
-    case 7:     // 撤销
-    case 8: {   // 重做
-        Arc(hdc, cx - s, cy - s, cx + s, cy + s,
-            cx + s, cy - s, cx - s, cy - s);
+    case 7:     // 撤销：向左回转的箭头
+    case 8: {   // 重做：向右回转的箭头
+        const double R = 7.0;
+        double PI = 3.14159265358979;
         if (idx == 7) {
-            MoveToEx(hdc, cx - s, cy - s, nullptr);
-            LineTo(hdc, cx - s + 4, cy - s + 1);
+            ArcTop(hdc, cx, cy + 2, (int)R, 200.0, 370.0);
+            double a = 200.0 * PI / 180.0;
+            POINT tip{ (LONG)(cx + R * cos(a)) - 1, (LONG)(cy + 2 + R * sin(a)) + 2 };
+            FillTri(hdc, tip, 110.0 * PI / 180.0, 9, col);
         } else {
-            MoveToEx(hdc, cx + s, cy - s, nullptr);
-            LineTo(hdc, cx + s - 4, cy - s + 1);
+            ArcTop(hdc, cx, cy + 2, (int)R, 340.0, 170.0);
+            double a = 340.0 * PI / 180.0;
+            POINT tip{ (LONG)(cx + R * cos(a)) + 1, (LONG)(cy + 2 + R * sin(a)) + 2 };
+            FillTri(hdc, tip, 70.0 * PI / 180.0, 9, col);
         }
         break;
     }
-    case 9:     // 复制
-        Rectangle(hdc, cx - s, cy - s + 3, cx + s - 3, cy + s);
-        MoveToEx(hdc, cx - s + 3, cy - s + 3, nullptr);
-        LineTo(hdc, cx - s + 3, cy - s);
-        LineTo(hdc, cx + s, cy - s);
-        LineTo(hdc, cx + s, cy + s - 3);
+    case 9: {   // 复制：两页纸
+        RoundRect(hdc, cx - 3, cy - 3, cx + s + 1, cy + s + 1, 3, 3);
+        POINT back[4] = { { cx + 2, cy - s }, { cx - s, cy - s }, { cx - s, cy + 2 }, { cx - s, cy + 2 } };
+        Polyline(hdc, back, 3);
         break;
-    case 10:    // 保存
-        Rectangle(hdc, cx - s, cy - s, cx + s, cy + s);
-        Rectangle(hdc, cx - 3, cy - s, cx + 3, cy - 2);
+    }
+    case 10: {  // 保存：向下装入托盘
+        MoveToEx(hdc, cx, cy - s, nullptr);
+        LineTo(hdc, cx, cy + 1);
+        FillTri(hdc, POINT{ cx, cy + 2 }, 90.0 * 3.14159265 / 180.0, 8, col);
+        POINT tray[4] = { { cx - 6, cy + 3 }, { cx - 6, cy + s }, { cx + 6, cy + s }, { cx + 6, cy + 3 } };
+        Polyline(hdc, tray, 4);
         break;
-    case 11: {  // 贴图（图钉）
+    }
+    case 11: {  // 贴图：图钉
         MoveToEx(hdc, cx - 4, cy - s + 1, nullptr);
         LineTo(hdc, cx + 4, cy - s + 1);
         MoveToEx(hdc, cx - 3, cy - s + 2, nullptr);
@@ -992,6 +1393,107 @@ static void PaintToolbar(HWND hwnd, HDC hdc)
     }
 }
 
+// ---------------- 悬浮提示 ----------------
+static const wchar_t* kTipClass = L"SSTipWnd";
+static HWND g_tipWnd = nullptr;
+static int  g_tipBtn = -1;
+static const UINT TIP_TIMER = 11;
+
+static const wchar_t* kTipText[TB_COUNT] = {
+    L"矩形",            L"椭圆",          L"箭头",          L"直线",
+    L"画笔",            L"文字（拖动拉出文本框）",            L"马赛克",
+    L"撤销   Ctrl+Z",   L"重做   Ctrl+Y",
+    L"复制到剪贴板   Ctrl+C",
+    L"另存为…   Ctrl+S",
+    L"贴图到屏幕",
+    L"关闭   Esc"
+};
+
+static void PaintTip(HWND hwnd, HDC hdc)
+{
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+
+    HBRUSH bg  = CreateSolidBrush(RGB(28, 29, 33));
+    HPEN   pen = CreatePen(PS_SOLID, 1, RGB(74, 78, 86));
+    HGDIOBJ op = SelectObject(hdc, pen);
+    HGDIOBJ ob = SelectObject(hdc, bg);
+    RoundRect(hdc, 0, 0, rc.right, rc.bottom, 8, 8);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(bg);
+    DeleteObject(pen);
+
+    if (g_tipBtn < 0 || g_tipBtn >= TB_COUNT) return;
+
+    HFONT f = g_fontTip ? g_fontTip : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HGDIOBJ of = SelectObject(hdc, f);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(232, 233, 236));
+    DrawTextW(hdc, kTipText[g_tipBtn], -1, &rc,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(hdc, of);
+}
+
+static LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        PaintTip(hwnd, hdc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void HideTip()
+{
+    g_tipBtn = -1;
+    if (g_tipWnd && IsWindow(g_tipWnd)) ShowWindow(g_tipWnd, SW_HIDE);
+}
+
+static void ShowTip(int btn)
+{
+    if (btn < 0 || btn >= TB_COUNT || !g_toolbar) return;
+
+    if (!g_tipWnd) {
+        g_tipWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                                   kTipClass, L"", WS_POPUP, 0, 0, 10, 10,
+                                   g_toolbar, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!g_tipWnd) return;
+    }
+    g_tipBtn = btn;
+
+    HDC dc = GetDC(nullptr);
+    HFONT f = g_fontTip ? g_fontTip : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HGDIOBJ of = SelectObject(dc, f);
+    SIZE sz{};
+    GetTextExtentPoint32W(dc, kTipText[btn], (int)wcslen(kTipText[btn]), &sz);
+    SelectObject(dc, of);
+    ReleaseDC(nullptr, dc);
+
+    int w = sz.cx + 18, h = sz.cy + 12;
+
+    RECT tb{};
+    GetWindowRect(g_toolbar, &tb);
+    int cx = tb.left + ButtonX(btn) + TB_BTN / 2;
+    int x  = cx - w / 2;
+    int y  = tb.top - h - 6;
+    if (y < 0) y = tb.bottom + 6;
+
+    MONITORINFO mi{ sizeof(mi) };
+    HMONITOR hm = MonitorFromPoint(POINT{ cx, tb.top }, MONITOR_DEFAULTTONEAREST);
+    if (GetMonitorInfoW(hm, &mi)) {
+        if (x < mi.rcWork.left) x = mi.rcWork.left;
+        if (x + w > mi.rcWork.right) x = mi.rcWork.right - w;
+    }
+
+    SetWindowPos(g_tipWnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_tipWnd, nullptr, FALSE);
+}
+
 static void ToolbarAction(int i)
 {
     if (i < 0) return;
@@ -1019,7 +1521,7 @@ static void ToolbarAction(int i)
         break;
     }
     case 10: {
-        bool ok = SaveSelectionAs();
+        bool ok = SaveWithDialog(g_activeOverlay);
         LogF("save %s", ok ? "ok" : "cancel/fail");
         if (ok) PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after save");
         break;
@@ -1059,6 +1561,9 @@ static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (b != g_hoverBtn) {
             g_hoverBtn = b;
             InvalidateRect(hwnd, nullptr, FALSE);
+            KillTimer(hwnd, TIP_TIMER);
+            HideTip();
+            if (b >= 0) SetTimer(hwnd, TIP_TIMER, 420, nullptr);   // 悬停 0.4s 出提示
         }
         if (!g_tracking) {
             TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
@@ -1070,12 +1575,24 @@ static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSELEAVE:
         g_tracking = false;
         g_hoverBtn = -1;
+        KillTimer(hwnd, TIP_TIMER);
+        HideTip();
         InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+
+    case WM_TIMER:
+        if (wp == TIP_TIMER) {
+            KillTimer(hwnd, TIP_TIMER);
+            ShowTip(g_hoverBtn);
+        }
         return 0;
 
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
 
+        KillTimer(hwnd, TIP_TIMER);
+        HideTip();
+        if (g_edit) CommitText();      // 换工具 / 保存 / 复制前先把文字落下去
         ToolbarAction(ButtonAt(x, y));
         return 0;
     }
@@ -1125,10 +1642,17 @@ static void EnsureClasses()
     cb.lpszClassName = L"SSCbarWnd";
     RegisterClassExW(&cb);
 
+    WNDCLASSEXW tp{ sizeof(tp) };
+    tp.lpfnWndProc   = TipProc;
+    tp.hInstance     = inst;
+    tp.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
+    tp.lpszClassName = kTipClass;
+    RegisterClassExW(&tp);
+
     g_fontLabel = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                               DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    g_fontText  = CreateFontW(-20, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+    g_fontTip   = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                               DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     g_fontIcon  = CreateFontW(-19, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
@@ -1155,6 +1679,8 @@ void HideToolbar()
 {
     if (g_toolbar && IsWindow(g_toolbar)) ShowWindow(g_toolbar, SW_HIDE);
     if (g_colorbar && IsWindow(g_colorbar)) ShowWindow(g_colorbar, SW_HIDE);
+    if (g_toolbar && IsWindow(g_toolbar)) KillTimer(g_toolbar, TIP_TIMER);
+    HideTip();
     g_hoverBtn = -1;
 }
 
@@ -1226,6 +1752,8 @@ void OpenOverlay()
     if (!CaptureAllMonitors()) return;
     g_capMs = MsSince(g_tHotkey);
 
+    BuildDimCache();          // 压暗副本只算一次，之后整屏贴图
+
     g_shapes.clear();
     g_redo.clear();
     g_pendingActive = false;
@@ -1235,6 +1763,9 @@ void OpenOverlay()
     g_dragHandle = -1;
     g_haveHover = false;
     g_hoverRect = RECT{ 0, 0, 0, 0 };
+    g_magValid  = false;
+    g_paintSum  = 0.0;
+    g_paintN    = 0;
 
     POINT cur{};
     GetCursorPos(&cur);
@@ -1319,6 +1850,11 @@ void CloseOverlay(const char* why)
     g_activeOverlay = nullptr;
     g_shapes.clear();
     g_redo.clear();
+    g_magValid     = false;
+    g_editIdx      = -1;
+
+    if (g_paintN > 0)
+        LogF("paint avg %.2f ms over %d frames", g_paintSum / g_paintN, g_paintN);
 
     FreeMonitors();
     LogF("close (%s)", why);

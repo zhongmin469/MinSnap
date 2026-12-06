@@ -10,18 +10,25 @@ Shape g_pending;
 bool g_pendingActive = false;
 COLORREF g_color = RGB(255, 82, 82);
 int g_width = 2;
+int g_fontH = 22;
 
 static inline POINT ToLocal(POINT v, POINT o) { return POINT{ v.x - o.x, v.y - o.y }; }
 
-static HFONT ShapeFont()
+// 字号缓存：文本工具可选 16/22/30/40，之外按需新建
+HFONT TextFont(int px)
 {
-    static HFONT f = nullptr;
-    if (!f) {
-        f = CreateFontW(-20, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
-                        DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    struct Entry { int px; HFONT f; };
+    static Entry cache[8]{};
+    if (px < 8) px = 8;
+    for (auto& e : cache) if (e.f && e.px == px) return e.f;
+
+    HFONT f = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                          DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                          CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    for (auto& e : cache) {
+        if (!e.f) { e.px = px; e.f = f; return f; }
     }
-    return f;
+    return f;   // 缓存已满：临时字体，会被系统在进程退出时回收
 }
 
 static RECT Normalize(POINT a, POINT b)
@@ -120,10 +127,13 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
 
     case T_TEXT: {
         if (!s.text.empty()) {
-            HGDIOBJ oldFont = SelectObject(hdc, ShapeFont());
+            HGDIOBJ oldFont = SelectObject(hdc, TextFont(s.fontH));
             SetTextColor(hdc, s.color);
-            RECT tr{ a.x, a.y, a.x + 2000, a.y + 400 };
-            DrawTextW(hdc, s.text.c_str(), -1, &tr, DT_LEFT | DT_TOP | DT_NOPREFIX | DT_SINGLELINE);
+            RECT box = Normalize(s.a, s.b);          // a/b 即文本框左上 / 右下
+            RECT tr{ a.x, a.y, a.x + (box.right - box.left), a.y + (box.bottom - box.top) };
+            // DT_EDITCONTROL 与多行 EDIT 的折行、行高一致，预览即最终效果
+            DrawTextW(hdc, s.text.c_str(), -1, &tr,
+                      DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
             SelectObject(hdc, oldFont);
         }
         break;

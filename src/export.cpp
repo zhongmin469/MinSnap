@@ -1,6 +1,7 @@
 // 导出：合成选区、写剪贴板、另存 PNG
 #include "app.h"
 #include <shobjidl.h>
+#include <shlobj.h>
 #include <wincodec.h>
 #include <objbase.h>
 #include <cstdio>
@@ -169,7 +170,7 @@ static bool WritePngFromMemory(void* bits, int w, int h, const wchar_t* path)
 }
 
 // ---------------- 另存为 ----------------
-static bool PickSavePath(wchar_t* out, size_t cch)
+static bool PickSavePath(wchar_t* out, size_t cch, HWND owner)
 {
     IFileSaveDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
@@ -180,15 +181,26 @@ static bool PickSavePath(wchar_t* out, size_t cch)
     dlg->SetDefaultExtension(L"png");
     dlg->SetTitle(L"保存截图");
 
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    wchar_t name[128];
-    swprintf_s(name, L"截图_%04d%02d%02d_%02d%02d%02d", st.wYear, st.wMonth, st.wDay,
-               st.wHour, st.wMinute, st.wSecond);
-    dlg->SetFileName(name);
+    // 初始目录：跟随设置里的保存目录（不存在就建），文件名用命名模板
+    std::wstring dir = g_cfg.saveDir.empty() ? DefaultSaveDir() : g_cfg.saveDir;
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    IShellItem* folder = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(dir.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+        dlg->SetDefaultFolder(folder);
+        dlg->SetFolder(folder);
+        folder->Release();
+    }
+
+    std::wstring full = BuildSavePath();          // 目录\名字.png（已处理重名）
+    const wchar_t* leaf = wcsrchr(full.c_str(), L'\\');
+    std::wstring name = leaf ? leaf + 1 : full;
+    size_t dot = name.rfind(L'.');
+    if (dot != std::wstring::npos) name = name.substr(0, dot);
+    dlg->SetFileName(name.c_str());
 
     bool ok = false;
-    if (SUCCEEDED(dlg->Show(nullptr))) {
+    // 必须带 owner：覆盖层是 TOPMOST，无主对话框会被压在它下面（用户看不到保存框）
+    if (SUCCEEDED(dlg->Show(owner))) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(dlg->GetResult(&item))) {
             PWSTR p = nullptr;
@@ -204,10 +216,10 @@ static bool PickSavePath(wchar_t* out, size_t cch)
     return ok;
 }
 
-bool SaveSelectionAs()
+bool SaveSelectionAs(HWND owner)
 {
     wchar_t path[MAX_PATH]{};
-    if (!PickSavePath(path, MAX_PATH)) return false;
+    if (!PickSavePath(path, MAX_PATH, owner)) return false;
 
     bool ok = SaveSelectionTo(path);
     return ok;
@@ -221,7 +233,7 @@ bool SaveBitsToPng(void* bits, int w, int h, const wchar_t* path)
 bool SaveBitsAs(void* bits, int w, int h)
 {
     wchar_t path[MAX_PATH]{};
-    if (!PickSavePath(path, MAX_PATH)) return false;
+    if (!PickSavePath(path, MAX_PATH, nullptr)) return false;
     return WritePngFromMemory(bits, w, h, path);
 }
 

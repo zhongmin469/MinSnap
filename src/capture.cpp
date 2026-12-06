@@ -68,6 +68,16 @@ bool CaptureAllMonitors()
 void FreeMonitors()
 {
     for (auto& m : g_mons) {
+        if (m.dimDc) {
+            DeleteDC(m.dimDc);
+            m.dimDc = nullptr;
+        }
+        if (m.dimBmp) {
+            DeleteObject(m.dimBmp);
+            m.dimBmp = nullptr;
+        }
+        m.dimBits = nullptr;
+
         if (m.dc) {
             DeleteDC(m.dc);
             m.dc = nullptr;

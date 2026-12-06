@@ -28,6 +28,11 @@ struct MonitorGrab {
     HDC      dc   = nullptr;
     void*    bits = nullptr;
     int      w = 0, h = 0;
+
+    // 预先压暗的副本：绘制时直接 BitBlt，不再逐帧做 AlphaBlend
+    HBITMAP  dimBmp  = nullptr;
+    HDC      dimDc   = nullptr;
+    void*    dimBits = nullptr;
 };
 
 // ---------------- 标注图元 ----------------
@@ -50,6 +55,7 @@ struct Shape {
     POINT        b{};
     std::vector<POINT> pts;     // 画笔轨迹，虚拟坐标
     std::wstring text;
+    int          fontH = 22;    // 文本字号（像素），a/b 即文本框左上/右下
 };
 
 // ---------------- 全局状态 ----------------
@@ -72,6 +78,7 @@ extern bool         g_pendingActive;
 
 extern COLORREF     g_color;            // 当前标注颜色
 extern int          g_width;            // 当前线宽
+extern int          g_fontH;            // 当前文本字号（像素）
 
 // ---------------- 设置 ----------------
 enum AfterAction {
@@ -131,11 +138,12 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin);
 void DrawShapes(HDC hdc, POINT origin);
 void UndoShape();
 void RedoShape();
+HFONT TextFont(int px);          // 按字号取/建字体（带缓存）
 
 // ---------------- 导出 ----------------
 HBITMAP ComposeSelection(RECT sel, int& w, int& h, void** bits);
 bool CopySelectionToClipboard();
-bool SaveSelectionAs();
+bool SaveSelectionAs(HWND owner = nullptr);   // owner 用于让保存框压在覆盖层之上
 bool SaveSelectionTo(const wchar_t* path);
 
 bool SaveBitsToPng(void* bits, int w, int h, const wchar_t* path);
