@@ -34,6 +34,18 @@ static BOOL CALLBACK EnumProc(HMONITOR hmon, HDC, LPRECT, LPARAM)
         return TRUE;
     }
     SelectObject(g.dc, g.bmp);
+
+    // 离屏双缓冲：大小与屏幕一致，绘制全部落在这里，最后一 blit 上屏
+    g.bufDc  = CreateCompatibleDC(nullptr);
+    g.bufBmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &g.bufBits, nullptr, 0);
+    if (!g.bufBmp || !g.bufDc) {
+        if (g.bufDc) { DeleteDC(g.bufDc); g.bufDc = nullptr; }
+        if (g.bufBmp) { DeleteObject(g.bufBmp); g.bufBmp = nullptr; }
+        g.bufBits = nullptr;
+    } else {
+        SelectObject(g.bufDc, g.bufBmp);
+    }
+
     g_mons.push_back(g);
     return TRUE;
 }
@@ -68,6 +80,16 @@ bool CaptureAllMonitors()
 void FreeMonitors()
 {
     for (auto& m : g_mons) {
+        if (m.bufDc) {
+            DeleteDC(m.bufDc);
+            m.bufDc = nullptr;
+        }
+        if (m.bufBmp) {
+            DeleteObject(m.bufBmp);
+            m.bufBmp = nullptr;
+        }
+        m.bufBits = nullptr;
+
         if (m.dimDc) {
             DeleteDC(m.dimDc);
             m.dimDc = nullptr;

@@ -11,24 +11,45 @@ bool g_pendingActive = false;
 COLORREF g_color = RGB(255, 82, 82);
 int g_width = 2;
 int g_fontH = 22;
+COLORREF g_customColor = RGB(255, 82, 82);
+COLORREF g_textBg = CLR_NONE;
+int g_fontFace = 0;
 
 static inline POINT ToLocal(POINT v, POINT o) { return POINT{ v.x - o.x, v.y - o.y }; }
 
-// 字号缓存：文本工具可选 16/22/30/40，之外按需新建
-HFONT TextFont(int px)
+// 文本可用字体（第一个是默认）
+static const wchar_t* kFontFaces[] = {
+    L"Microsoft YaHei UI", L"宋体", L"楷体", L"Consolas", L"黑体"
+};
+int FontFaceCount() { return (int)(sizeof(kFontFaces) / sizeof(kFontFaces[0])); }
+const wchar_t* FontFaceName(int face)
 {
-    struct Entry { int px; HFONT f; };
-    static Entry cache[8]{};
-    if (px < 8) px = 8;
-    for (auto& e : cache) if (e.f && e.px == px) return e.f;
+    if (face < 0 || face >= FontFaceCount()) face = 0;
+    return kFontFaces[face];
+}
 
-    HFONT f = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                          DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                          CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    for (auto& e : cache) {
-        if (!e.f) { e.px = px; e.f = f; return f; }
+// 字号缓存：按 (字号, 字体) 取；16/22/30/40 是常用档，之外按需新建
+HFONT TextFont(int px, int face)
+{
+    struct Entry { int px; int face; HFONT f; };
+    static Entry cache[24]{};
+    if (px < 8) px = 8;
+    if (face < 0 || face >= FontFaceCount()) face = 0;
+    for (auto& e : cache) if (e.f && e.px == px && e.face == face) return e.f;
+
+    // 找到空槽；满了就复用最后一个（先删旧的）
+    Entry* slot = nullptr;
+    for (auto& e : cache) if (!e.f) { slot = &e; break; }
+    if (!slot) {
+        slot = &cache[23];
+        DeleteObject(slot->f);
     }
-    return f;   // 缓存已满：临时字体，会被系统在进程退出时回收
+    slot->px   = px;
+    slot->face = face;
+    slot->f = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                          DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                          CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, FontFaceName(face));
+    return slot->f;
 }
 
 static RECT Normalize(POINT a, POINT b)
@@ -107,7 +128,7 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
 
     case T_MOSAIC: {
         RECT r = Normalize(s.a, s.b);
-        const int B = 10;
+        const int B = s.width + 5;      // 线宽即模糊程度：2/5/8/11/14 -> 格子 7/10/13/16/19 px
         for (int y = r.top; y < r.bottom; y += B) {
             for (int x = r.left; x < r.right; x += B) {
                 bool ok = false;
@@ -127,10 +148,18 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
 
     case T_TEXT: {
         if (!s.text.empty()) {
-            HGDIOBJ oldFont = SelectObject(hdc, TextFont(s.fontH));
-            SetTextColor(hdc, s.color);
             RECT box = Normalize(s.a, s.b);          // a/b 即文本框左上 / 右下
             RECT tr{ a.x, a.y, a.x + (box.right - box.left), a.y + (box.bottom - box.top) };
+
+            // 底色：CLR_NONE 表示透明，直接漏出下面的截图
+            if (s.bg != CLR_NONE) {
+                HBRUSH bgb = CreateSolidBrush(s.bg);
+                FillRect(hdc, &tr, bgb);
+                DeleteObject(bgb);
+            }
+
+            HGDIOBJ oldFont = SelectObject(hdc, TextFont(s.fontH, s.fontFace));
+            SetTextColor(hdc, s.color);
             // DT_EDITCONTROL 与多行 EDIT 的折行、行高一致，预览即最终效果
             DrawTextW(hdc, s.text.c_str(), -1, &tr,
                       DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);

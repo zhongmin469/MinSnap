@@ -17,6 +17,10 @@
 #include <vector>
 #include <string>
 
+#ifndef CLR_NONE
+#define CLR_NONE 0xFFFFFFFFL
+#endif
+
 // ---------------- 消息 ----------------
 #define MWM_CLOSE_OVERLAY (WM_APP + 20)
 
@@ -33,6 +37,11 @@ struct MonitorGrab {
     HBITMAP  dimBmp  = nullptr;
     HDC      dimDc   = nullptr;
     void*    dimBits = nullptr;
+
+    // 离屏双缓冲：每帧先画在这里，最后一次 BitBlt 上屏，避免逐图元绘制被看见
+    HBITMAP  bufBmp  = nullptr;
+    HDC      bufDc   = nullptr;
+    void*    bufBits = nullptr;
 };
 
 // ---------------- 标注图元 ----------------
@@ -44,7 +53,8 @@ enum ToolType {
     T_LINE,
     T_PEN,
     T_TEXT,
-    T_MOSAIC
+    T_MOSAIC,
+    T_MOVE            // 移动选区（连同标注）
 };
 
 struct Shape {
@@ -56,6 +66,8 @@ struct Shape {
     std::vector<POINT> pts;     // 画笔轨迹，虚拟坐标
     std::wstring text;
     int          fontH = 22;    // 文本字号（像素），a/b 即文本框左上/右下
+    int          fontFace = 0;  // 字体下标
+    COLORREF     bg = CLR_NONE; // 文本底色，CLR_NONE = 透明
 };
 
 // ---------------- 全局状态 ----------------
@@ -79,6 +91,9 @@ extern bool         g_pendingActive;
 extern COLORREF     g_color;            // 当前标注颜色
 extern int          g_width;            // 当前线宽
 extern int          g_fontH;            // 当前文本字号（像素）
+extern COLORREF     g_customColor;      // 自定义颜色（取色器里最近一次选中的）
+extern COLORREF     g_textBg;           // 文本底色，CLR_NONE = 透明
+extern int          g_fontFace;         // 当前字体下标
 
 // ---------------- 设置 ----------------
 enum AfterAction {
@@ -138,7 +153,9 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin);
 void DrawShapes(HDC hdc, POINT origin);
 void UndoShape();
 void RedoShape();
-HFONT TextFont(int px);          // 按字号取/建字体（带缓存）
+HFONT TextFont(int px, int face = 0);   // 按字号/字体取或建字体（带缓存）
+const wchar_t* FontFaceName(int face); // 字体下标 -> 字体名
+int  FontFaceCount();
 
 // ---------------- 导出 ----------------
 HBITMAP ComposeSelection(RECT sel, int& w, int& h, void** bits);
