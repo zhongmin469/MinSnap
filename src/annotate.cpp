@@ -235,6 +235,58 @@ static void BlurBox(std::vector<BYTE>& px, int w, int h, int r)
     }
 }
 
+// 把一块 BGRA 像素贴回绘制目标（马赛克 / 模糊共用）
+static void BlitRegionBits(HDC hdc, POINT dst, const std::vector<BYTE>& px, int w, int h)
+{
+    static HDC sdc = nullptr;
+    static HBITMAP sbmp = nullptr;
+    static void* sbits = nullptr;
+    static int sw = 0, sh = 0;
+    if (!sdc) sdc = CreateCompatibleDC(hdc);
+    if (!sbmp || sw != w || sh != h) {
+        if (sbmp) DeleteObject(sbmp);
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        sbmp = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &sbits, nullptr, 0);
+        sw = w; sh = h;
+    }
+    if (!sbmp || !sbits) return;
+    memcpy(sbits, px.data(), px.size());
+    HGDIOBJ ob = SelectObject(sdc, sbmp);
+    BitBlt(hdc, dst.x, dst.y, w, h, sdc, 0, 0, SRCCOPY);
+    SelectObject(sdc, ob);
+}
+
+// 把一块像素按 B×B 取块内平均色（马赛克 / 毛玻璃的量化步骤）
+static void QuantizeBlocks(std::vector<BYTE>& px, int w, int h, int B)
+{
+    if (B < 2) return;
+    for (int y = 0; y < h; y += B) {
+        int ye = std::min(y + B, h);
+        for (int x = 0; x < w; x += B) {
+            int xe = std::min(x + B, w);
+            int sum[3] = { 0, 0, 0 };
+            int n = (xe - x) * (ye - y);
+            for (int yy = y; yy < ye; ++yy) {
+                const BYTE* q = px.data() + ((size_t)yy * w + x) * 4;
+                for (int xx = x; xx < xe; ++xx, q += 4) {
+                    sum[0] += q[0]; sum[1] += q[1]; sum[2] += q[2];
+                }
+            }
+            BYTE c0 = (BYTE)(sum[0] / n), c1 = (BYTE)(sum[1] / n), c2 = (BYTE)(sum[2] / n);
+            for (int yy = y; yy < ye; ++yy) {
+                BYTE* q = px.data() + ((size_t)yy * w + x) * 4;
+                for (int xx = x; xx < xe; ++xx, q += 4) { q[0] = c0; q[1] = c1; q[2] = c2; }
+            }
+        }
+    }
+}
+
 void DrawShape(HDC hdc, const Shape& s, POINT origin)
 {
     if (s.type == T_NONE) return;
@@ -282,67 +334,44 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
 
     case T_MOSAIC: {
         RECT r = Normalize(s.a, s.b);
-        if (s.style == 1) {
-            // 高斯模糊：取区域像素 -> 三次盒式模糊 -> 贴回
-            int w = 0, h = 0;
-            std::vector<BYTE> px;
-            if (GrabRegionBits(r, px, w, h)) {
-                int rad = std::max(1, s.width);
-                BlurBox(px, w, h, rad);
-                BlurBox(px, w, h, rad);
-                BlurBox(px, w, h, rad);
-                static HDC sdc = nullptr;
-                static HBITMAP sbmp = nullptr;
-                static void* sbits = nullptr;
-                static int sw = 0, sh = 0;
-                if (!sdc) sdc = CreateCompatibleDC(hdc);
-                if (!sbmp || sw != w || sh != h) {
-                    if (sbmp) DeleteObject(sbmp);
-                    BITMAPINFO bi{};
-                    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                    bi.bmiHeader.biWidth = w;
-                    bi.bmiHeader.biHeight = -h;
-                    bi.bmiHeader.biPlanes = 1;
-                    bi.bmiHeader.biBitCount = 32;
-                    bi.bmiHeader.biCompression = BI_RGB;
-                    sbmp = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &sbits, nullptr, 0);
-                    sw = w; sh = h;
-                }
-                if (sbmp && sbits) {
-                    memcpy(sbits, px.data(), px.size());
-                    HGDIOBJ ob0 = SelectObject(sdc, sbmp);
-                    POINT lo = ToLocal(POINT{ r.left, r.top }, origin);
-                    BitBlt(hdc, lo.x, lo.y, w, h, sdc, 0, 0, SRCCOPY);
-                    SelectObject(sdc, ob0);
+        if (r.right <= r.left || r.bottom <= r.top) break;
+
+        int w = 0, h = 0;
+        std::vector<BYTE> px;
+        if (!GrabRegionBits(r, px, w, h)) break;      // r 会被夹到屏幕范围内
+
+        if (s.style == 0) {
+            // 0 普通马赛克（微信式）：格内平均色，格边长 4 + 强度档（5..13px）
+            QuantizeBlocks(px, w, h, 4 + s.width);
+        } else if (s.style == 1) {
+            // 1 加强高斯模糊：半径 3×档 + 3（6..30px），三次盒式近似高斯
+            int rad = 3 * s.width + 3;
+            BlurBox(px, w, h, rad);
+            BlurBox(px, w, h, rad);
+            BlurBox(px, w, h, rad);
+        } else {
+            // 2 毛玻璃：两遍模糊 -> 3px 量化出磨砂颗粒 -> 提亮 18% + 细噪点
+            int rad = std::max(2, 2 * s.width + 2);
+            BlurBox(px, w, h, rad);
+            BlurBox(px, w, h, rad);
+            QuantizeBlocks(px, w, h, 3);
+            for (int y = 0; y < h; ++y) {
+                BYTE* q = px.data() + (size_t)y * w * 4;
+                for (int x = 0; x < w; ++x, q += 4) {
+                    // xorshift32：真随机感颗粒，避免线性哈希产生的斜纹
+                    unsigned hs = 2463534242u ^ (unsigned)(x * 73856093) ^ (unsigned)(y * 19349663);
+                    hs ^= hs << 13; hs ^= hs >> 17; hs ^= hs << 5;
+                    int j = (int)(hs % 15) - 7;
+                    for (int c = 0; c < 3; ++c) {
+                        int v = q[c] + (255 - q[c]) * 18 / 100 + j;
+                        q[c] = (BYTE)std::max(0, std::min(255, v));
+                    }
                 }
             }
-            break;
         }
-        // 0 传统马赛克 / 2 粗颗粒（格子翻倍）/ 3 噪点磨砂（块色加确定性抖动）
-        const int B = (s.style == 2) ? (s.width + 5) * 2 : s.width + 5;
-        for (int y = r.top; y < r.bottom; y += B) {
-            for (int x = r.left; x < r.right; x += B) {
-                bool ok = false;
-                COLORREF c = SamplePixel(POINT{ x + B / 2, y + B / 2 }, &ok);
-                if (!ok) continue;
-                if (s.style == 3) {
-                    unsigned hs = (unsigned)(x * 73856093) ^ (unsigned)(y * 19349663);
-                    int j = (int)(hs % 37) - 18;
-                    c = RGB(std::max(0, std::min(255, GetRValue(c) + j)),
-                            std::max(0, std::min(255, GetGValue(c) + j)),
-                            std::max(0, std::min(255, GetBValue(c) + j)));
-                }
-                POINT lo = ToLocal(POINT{ x, y }, origin);
-                RECT q{ lo.x, lo.y,
-                        lo.x + (int)std::min<LONG>(B, r.right - x),
-                        lo.y + (int)std::min<LONG>(B, r.bottom - y) };
-                SetDCBrushColor(hdc, c);
-                FillRect(hdc, &q, (HBRUSH)GetStockObject(DC_BRUSH));
-            }
-        }
+        BlitRegionBits(hdc, ToLocal(POINT{ r.left, r.top }, origin), px, w, h);
         break;
     }
-
     case T_TEXT: {
         if (!s.text.empty()) {
             RECT box = Normalize(s.a, s.b);          // a/b 即文本框左上 / 右下

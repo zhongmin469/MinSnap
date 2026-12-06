@@ -622,7 +622,7 @@ static const int ARROW_STYLES = 4;
 
 static int CbarWidth()
 {
-    if (g_tool == T_MOSAIC) return SwatchX(3) + CB_SW + CB_PAD;
+    if (g_tool == T_MOSAIC) return SwatchX(2) + CB_SW + CB_PAD;
     if (g_tool == T_TEXT) {
         int row1 = BgColorX() + CB_SW + CB_PAD;
         int row2 = SpinX() + SPIN_EDIT + SPIN_BTNW + CB_PAD;
@@ -1172,8 +1172,12 @@ static void CellBack(HDC hdc, RECT r, COLORREF fill, bool sel, bool hollow)
         Gdiplus::SolidBrush br(Gdiplus::Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
         g.FillPath(&br, &p);
     }
-    Gdiplus::Pen pen(sel ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, 76, 79, 86),
-                     sel ? 1.8f : 1.0f);
+    Gdiplus::Color bc = sel ? (g_lightTheme ? Gdiplus::Color(255, 47, 111, 237)
+                                            : Gdiplus::Color(255, 255, 255, 255))
+                            : Gdiplus::Color(255, GetRValue(Th().panelBorder),
+                                                  GetGValue(Th().panelBorder),
+                                                  GetBValue(Th().panelBorder));
+    Gdiplus::Pen pen(bc, sel ? 1.8f : 1.0f);
     g.DrawPath(&pen, &p);
 }
 
@@ -1185,12 +1189,15 @@ static void DrawCell(HDC hdc, RECT r, COLORREF fill, bool sel)
 // 马赛克风格小预览：0 方块 1 平滑 2 粗颗粒 3 噪点
 static void DrawStyleCell(HDC hdc, RECT r, int style, bool sel)
 {
-    CellBack(hdc, r, RGB(52, 54, 60), sel, false);
+    bool light = g_lightTheme;
+    CellBack(hdc, r, light ? RGB(236, 238, 242) : RGB(52, 54, 60), sel, false);
 
     int w = r.right - r.left, h = r.bottom - r.top;
     if (style == 1) {
+        // 高斯模糊：纵向平滑渐变（无阶梯），一眼是“糊开”的
         for (int y = 2; y < h - 2; ++y) {
-            int v = 90 + y * 120 / (h - 4);
+            int v = light ? 152 + y * 84 / std::max(1, h - 4)
+                          : 66 + y * 132 / std::max(1, h - 4);
             HPEN p = CreatePen(PS_SOLID, 1, RGB(v, v, v));
             HGDIOBJ o = SelectObject(hdc, p);
             MoveToEx(hdc, r.left + 2, r.top + y, nullptr);
@@ -1198,13 +1205,29 @@ static void DrawStyleCell(HDC hdc, RECT r, int style, bool sel)
             SelectObject(hdc, o);
             DeleteObject(p);
         }
+    } else if (style == 2) {
+        // 毛玻璃：柔和渐变底 + 细颗粒亮点，看着像起了一层雾
+        for (int y = 2; y < h - 2; ++y) {
+            int v = light ? 198 + y * 40 / std::max(1, h - 4)
+                          : 92 + y * 92 / std::max(1, h - 4);
+            HPEN p = CreatePen(PS_SOLID, 1, RGB(v, v, std::min(255, v + 10)));
+            HGDIOBJ o = SelectObject(hdc, p);
+            MoveToEx(hdc, r.left + 2, r.top + y, nullptr);
+            LineTo(hdc, r.right - 2, r.top + y);
+            SelectObject(hdc, o);
+            DeleteObject(p);
+        }
+        for (int k = 0; k < 9; ++k) {
+            int px = r.left + 4 + (k * 7 + 3) % std::max(1, w - 8);
+            int py = r.top + 4 + (k * 11 + 5) % std::max(1, h - 8);
+            SetPixelV(hdc, px, py, light ? RGB(255, 255, 255) : RGB(240, 242, 246));
+        }
     } else {
-        int n = (style == 2) ? 2 : 4;
-        int cw = (w - 4) / n, ch = (h - 4) / n;
+        // 普通马赛克：4×4 交错格（格子平均色，微信那种一眼是马赛克）
+        int n = 4, cw = (w - 4) / n, ch = (h - 4) / n;
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
-                int v = ((i + j) & 1) ? 150 : 96;
-                if (style == 3 && ((i * 7 + j * 13) % 5 == 0)) v = 210;
+                int v = ((i + j) & 1) ? (light ? 200 : 152) : (light ? 148 : 94);
                 HBRUSH b = CreateSolidBrush(RGB(v, v, v));
                 RECT q{ r.left + 2 + i * cw, r.top + 2 + j * ch,
                         r.left + 2 + (i + 1) * cw, r.top + 2 + (j + 1) * ch };
@@ -1213,7 +1236,6 @@ static void DrawStyleCell(HDC hdc, RECT r, int style, bool sel)
             }
     }
 }
-
 // 箭头风格预览格：直接复用绘制函数，看到的就是画出来的样子
 static void DrawArrowCell(HDC hdc, RECT r, int style, bool sel)
 {
@@ -1303,10 +1325,10 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         }
     }
 
-    // 马赛克：4 种风格；其它工具：6 个推荐色 + 自定义色
+    // 马赛克：3 种风格；其它工具：6 个推荐色 + 自定义色
     int cy1 = CB_H1 / 2;
     if (g_tool == T_MOSAIC) {
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 3; ++i) {
             RECT r{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
             DrawStyleCell(hdc, r, i, g_mosaicStyle == i);
         }
@@ -1591,15 +1613,20 @@ static bool CbarCellAt(int x, int y, RECT& r, wchar_t* txt, size_t cap)
         for (int j = 0; j < 5; ++j) {
             if (x >= WidthX(j) && x < WidthX(j) + CB_SW && y >= 4 && y < CB_H1 - 4) {
                 r = RECT{ WidthX(j), 4, WidthX(j) + CB_SW, CB_H1 - 4 };
-                if (g_tool == T_MOSAIC) swprintf_s(txt, cap, L"模糊程度 %dpx", kWidths[j] + 5);
-                else                    swprintf_s(txt, cap, L"线宽 %dpx", kWidths[j]);
+                if (g_tool == T_MOSAIC) {
+                    if (g_mosaicStyle == 0)      swprintf_s(txt, cap, L"马赛克格 %dpx", 4 + kWidths[j]);
+                    else if (g_mosaicStyle == 1) swprintf_s(txt, cap, L"模糊半径 %dpx", 3 * kWidths[j] + 3);
+                    else                         swprintf_s(txt, cap, L"毛玻璃强度 %d 档", j + 1);
+                } else {
+                    swprintf_s(txt, cap, L"线宽 %dpx", kWidths[j]);
+                }
                 return true;
             }
         }
     }
     if (g_tool == T_MOSAIC) {
-        static const wchar_t* kStyleName[4] = { L"传统马赛克", L"高斯模糊", L"粗颗粒", L"噪点磨砂" };
-        for (int i = 0; i < 4; ++i) {
+        static const wchar_t* kStyleName[3] = { L"普通马赛克（微信式）", L"加强高斯模糊", L"毛玻璃" };
+        for (int i = 0; i < 3; ++i) {
             if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
                 r = RECT{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
                 wcscpy_s(txt, cap, kStyleName[i]);
@@ -1739,7 +1766,7 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         if (g_tool == T_MOSAIC) {
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < 3; ++i) {
                 if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW &&
                     y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
                     HidePicker(); HideFontList();
