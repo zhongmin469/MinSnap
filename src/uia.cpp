@@ -81,6 +81,11 @@ static void CopyLabel(wchar_t* dst, size_t cap, const wchar_t* src)
         dst[k++] = c;
     }
     while (k > 0 && dst[k - 1] == L' ') --k;
+    // Chromium / Electron 的元素名常带 "App - " 后缀，只留可读部分
+    if (k > 1 && dst[k - 1] == L'-') {
+        --k;
+        while (k > 0 && dst[k - 1] == L' ') --k;
+    }
     dst[k] = 0;
 }
 
@@ -219,10 +224,16 @@ void UiaStart()
         g_csReady = true;
     }
     if (g_thread) {
-        InterlockedExchange(&g_run, 1);
-        g_lastTarget = nullptr;
-        g_lastPt = POINT{ -99999, -99999 };
-        return;
+        // 上一轮 Stop 没等到线程退出（跨进程调用卡住），先确认它到底走没走
+        if (WaitForSingleObject(g_thread, 0) == WAIT_OBJECT_0) {
+            CloseHandle(g_thread);
+            g_thread = nullptr;
+        } else {
+            InterlockedExchange(&g_run, 1);
+            g_lastTarget = nullptr;
+            g_lastPt = POINT{ -99999, -99999 };
+            return;
+        }
     }
     InterlockedExchange(&g_run, 1);
     g_lastTarget = nullptr;
@@ -235,12 +246,24 @@ void UiaStart()
 void UiaStop()
 {
     if (!g_thread) return;
-    EnterCriticalSection(&g_cs);
-    g_target = nullptr;
-    g_count  = 0;
-    LeaveCriticalSection(&g_cs);
+
+    if (g_csReady) {
+        EnterCriticalSection(&g_cs);
+        g_target = nullptr;
+        g_count  = 0;
+        LeaveCriticalSection(&g_cs);
+    }
     g_lastTarget = nullptr;
     g_lastPt = POINT{ -99999, -99999 };
+
+    // 真的把线程收掉：UIA 客户端 + 跨进程对象合起来占 5~6 MB，
+    // 托盘常驻期间没理由一直压着。截图开始时再拉起（约 100 ms，和抓屏并行）。
+    InterlockedExchange(&g_run, 0);
+    if (WaitForSingleObject(g_thread, 800) == WAIT_OBJECT_0) {
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+        LogF("uia: worker stopped");
+    }
 }
 
 void UiaSetTarget(HWND h)

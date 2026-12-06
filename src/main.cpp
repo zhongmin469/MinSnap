@@ -296,8 +296,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
     LogF("autostart: %s", IsAutoStartEnabled() ? "on" : "off");
 
     // 元素级命中（任务栏图标、聊天窗口里的每一块）依赖 UIA 工作线程。
-    // 在启动时就把它拉起来并预热，第一次截图不用再等 100ms。
-    UiaStart();
+    // 但它是按需的：截图时才拉起、退出画面就收掉，托盘常驻期间不占那 5~6 MB。
 
     WNDCLASSEXW wc{ sizeof(wc) };
     g_iconLarge = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,

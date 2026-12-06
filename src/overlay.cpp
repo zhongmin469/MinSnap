@@ -1901,10 +1901,18 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
                 if (hc && hc->kind[0]) {
                     swprintf_s(extra, L"  %s", hc->kind);
                     if (hc->name[0]) {
-                        wchar_t nm[28];
-                        wcsncpy_s(nm, hc->name, 16);
-                        wcscat_s(extra, L" ");
-                        wcscat_s(extra, nm);
+                        wchar_t nm[40];
+                        wcsncpy_s(nm, hc->name, 18);
+                        // 截断后可能停在 "App - " 这种分隔符上，收掉尾部空格与连字符
+                        for (size_t k = wcslen(nm); k > 0; --k) {
+                            wchar_t c = nm[k - 1];
+                            if (c == L' ' || c == L'-' || c == L'|') nm[k - 1] = 0;
+                            else break;
+                        }
+                        if (nm[0]) {
+                            wcscat_s(extra, L" ");
+                            wcscat_s(extra, nm);
+                        }
                     }
                 }
                 if (g_cands.size() > 1)
@@ -3358,6 +3366,10 @@ void OpenOverlay()
     EnsureClasses();
     QueryPerformanceCounter(&g_tHotkey);
 
+    // UIA 工作线程按需拉起：CoCreate + 首次跨进程调用约 100ms，
+    // 放在抓屏之前，和抓屏并行，用户感觉不到
+    UiaStart();
+
     if (!CaptureAllMonitors()) return;
     g_capMs = MsSince(g_tHotkey);
 
@@ -3433,7 +3445,6 @@ void OpenOverlay()
     g_cands.clear();
     g_level = 0;
     g_hoverRoot = nullptr;
-    UiaStart();
 
     for (auto h : g_overlays) ShowWindow(h, SW_SHOWNOACTIVATE);
     if (active) SetTimer(active, HOVER_TIMER, 40, nullptr);
@@ -3482,6 +3493,8 @@ void CloseOverlay(const char* why)
         LogF("paint avg %.2f ms over %d frames", g_paintSum / g_paintN, g_paintN);
 
     FreeMonitors();
+    // 抓屏与 UIA 释放后把常驻页交回系统：托盘程序不该留一笔“高水位”工作集
+    SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0);
     LogF("close (%s)", why);
     LogMem("after close");
 }

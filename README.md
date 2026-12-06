@@ -1,6 +1,6 @@
 # Screenshotool
 
-轻量级 Windows 截图工具：单文件 exe（约 384 KB）、托盘常驻（空闲约 16–17 MB）、F1 到画面 45–85 ms。
+轻量级 Windows 截图工具：单文件 exe（约 384 KB）、托盘常驻（空闲约 11 MB，截图时峰值 47 MB）、F1 到画面 45–85 ms。
 
 ## 功能
 
