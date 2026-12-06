@@ -134,3 +134,25 @@ COLORREF SamplePixel(POINT v, bool* ok)
     if (ok) *ok = true;
     return RGB(p[2], p[1], p[0]);
 }
+
+bool GrabRegionBits(RECT& v, std::vector<BYTE>& out, int& w, int& h)
+{
+    int idx = MonitorIndexAt(POINT{ v.left, v.top });
+    if (idx < 0 || !g_mons[idx].bits) return false;
+    const MonitorGrab& m = g_mons[idx];
+    RECT r = v;
+    if (r.left < m.rect.left)     r.left = m.rect.left;
+    if (r.top < m.rect.top)       r.top = m.rect.top;
+    if (r.right > m.rect.right)   r.right = m.rect.right;
+    if (r.bottom > m.rect.bottom) r.bottom = m.rect.bottom;
+    w = r.right - r.left;
+    h = r.bottom - r.top;
+    if (w <= 0 || h <= 0) return false;
+    out.resize((size_t)w * h * 4);
+    const BYTE* src = (const BYTE*)m.bits +
+                      ((SIZE_T)(r.top - m.rect.top) * m.w + (r.left - m.rect.left)) * 4;
+    for (int y = 0; y < h; ++y)
+        memcpy(out.data() + (size_t)y * w * 4, src + (SIZE_T)y * m.w * 4, (size_t)w * 4);
+    v = r;
+    return true;
+}

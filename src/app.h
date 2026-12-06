@@ -68,6 +68,7 @@ struct Shape {
     int          fontH = 22;    // 文本字号（像素），a/b 即文本框左上/右下
     int          fontFace = 0;  // 字体下标
     COLORREF     bg = CLR_NONE; // 文本底色，CLR_NONE = 透明
+    int          style = 0;     // 马赛克风格：0 传统 1 高斯模糊 2 粗颗粒 3 噪点磨砂
 };
 
 // ---------------- 全局状态 ----------------
@@ -94,6 +95,7 @@ extern int          g_fontH;            // 当前文本字号（像素）
 extern COLORREF     g_customColor;      // 自定义颜色（取色器里最近一次选中的）
 extern COLORREF     g_textBg;           // 文本底色，CLR_NONE = 透明
 extern int          g_fontFace;         // 当前字体下标
+extern int          g_mosaicStyle;      // 马赛克风格下标
 
 // ---------------- 设置 ----------------
 enum AfterAction {
@@ -146,6 +148,7 @@ void LogMem(const char* tag);
 bool CaptureAllMonitors();
 void FreeMonitors();
 COLORREF SamplePixel(POINT v, bool* ok = nullptr);
+bool GrabRegionBits(RECT& v, std::vector<BYTE>& out, int& w, int& h);  // 冻结屏幕矩形区 -> BGRA（v 会被夹到单屏）
 int  MonitorIndexAt(POINT v);
 
 // ---------------- 标注 ----------------

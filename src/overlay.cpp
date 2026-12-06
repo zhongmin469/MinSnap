@@ -383,7 +383,26 @@ static bool UpdateHover()
     HWND under = WindowUnderCursor(p);
     RECT r{};
     bool have = (under != nullptr) && FrameOfWindow(under, r);
-    if (have) r = ClampRect(r);
+    if (have) {
+        // 逐层钻子窗口：工具条 / 输入框这类小控件也能吸附（微信 / FastStone 式）
+        RECT root = r;
+        LONG rootArea = (root.right - root.left) * (root.bottom - root.top);
+        HWND cur = under;
+        for (int depth = 0; depth < 8; ++depth) {
+            POINT cp = p;
+            ScreenToClient(cur, &cp);
+            HWND child = ChildWindowFromPointEx(cur, cp,
+                CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT | CWP_SKIPDISABLED);
+            if (!child || child == cur) break;
+            RECT cr{};
+            if (!GetWindowRect(child, &cr) || IsRectEmpty(&cr)) break;
+            LONG area = (cr.right - cr.left) * (cr.bottom - cr.top);
+            if (cr.right - cr.left >= 16 && cr.bottom - cr.top >= 16 && area * 10 < rootArea * 7)
+                r = cr;                       // 只采纳明显小于根窗口的子窗口
+            cur = child;
+        }
+        r = ClampRect(r);
+    }
 
     bool changed = (have != g_haveHover);
     if (have && !EqualRect(&r, &g_hoverRect)) changed = true;
@@ -400,11 +419,11 @@ static const COLORREF kPalette[6] = {
 };
 static const int kWidths[5] = { 1, 3, 5, 7, 9 };        // 5 档粗细（马赛克同时是模糊程度）
 
-static const int CB_SW = 22, CB_GAP = 6, CB_PAD = 8;
-static const int CB_H1 = 34, CB_H2 = 78;                 // 单行 / 文字工具两行
+static const int CB_SW = 20, CB_GAP = 5, CB_PAD = 7;
+static const int CB_H1 = 30, CB_H2 = 64;                 // 单行 / 文字工具两行
 static const wchar_t* kFaceLabel[5] = { L"雅黑", L"宋体", L"楷体", L"等宽", L"黑体" };
-static const int FONT_W = 120;                           // 字体下拉按钮
-static const int SPIN_EDIT = 40, SPIN_BTNW = 16;         // 字号：数字 + 右侧上下箭头
+static const int FONT_W = 110;                           // 字体下拉按钮
+static const int SPIN_EDIT = 36, SPIN_BTNW = 16;         // 字号：数字 + 右侧上下箭头
 
 static bool g_cbarOpen = true;       // 点工具展开、再点收起
 static HWND g_editSize = nullptr;    // 字号输入框（色板子窗口）
@@ -426,6 +445,7 @@ static int SpinX()        { return CB_PAD + FONT_W + 8; }
 
 static int CbarWidth()
 {
+    if (g_tool == T_MOSAIC) return SwatchX(3) + CB_SW + CB_PAD;
     if (g_tool == T_TEXT) {
         int row1 = BgColorX() + CB_SW + CB_PAD;
         int row2 = SpinX() + SPIN_EDIT + SPIN_BTNW + CB_PAD;
@@ -969,6 +989,45 @@ static void DrawCell(HDC hdc, RECT r, COLORREF fill, bool sel)
     DeleteObject(p);
 }
 
+// 马赛克风格小预览：0 方块 1 平滑 2 粗颗粒 3 噪点
+static void DrawStyleCell(HDC hdc, RECT r, int style, bool sel)
+{
+    HBRUSH bg = CreateSolidBrush(RGB(52, 54, 60));
+    HPEN pn = CreatePen(PS_SOLID, sel ? 2 : 1, sel ? RGB(255, 255, 255) : RGB(80, 82, 88));
+    HGDIOBJ o1 = SelectObject(hdc, pn);
+    HGDIOBJ o2 = SelectObject(hdc, bg);
+    RoundRect(hdc, r.left, r.top, r.right, r.bottom, 4, 4);
+    SelectObject(hdc, o2);
+    SelectObject(hdc, o1);
+    DeleteObject(bg);
+    DeleteObject(pn);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    if (style == 1) {
+        for (int y = 2; y < h - 2; ++y) {
+            int v = 90 + y * 120 / (h - 4);
+            HPEN p = CreatePen(PS_SOLID, 1, RGB(v, v, v));
+            HGDIOBJ o = SelectObject(hdc, p);
+            MoveToEx(hdc, r.left + 2, r.top + y, nullptr);
+            LineTo(hdc, r.right - 2, r.top + y);
+            SelectObject(hdc, o);
+            DeleteObject(p);
+        }
+    } else {
+        int n = (style == 2) ? 2 : 4;
+        int cw = (w - 4) / n, ch = (h - 4) / n;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                int v = ((i + j) & 1) ? 150 : 96;
+                if (style == 3 && ((i * 7 + j * 13) % 5 == 0)) v = 210;
+                HBRUSH b = CreateSolidBrush(RGB(v, v, v));
+                RECT q{ r.left + 2 + i * cw, r.top + 2 + j * ch,
+                        r.left + 2 + (i + 1) * cw, r.top + 2 + (j + 1) * ch };
+                FillRect(hdc, &q, b);
+                DeleteObject(b);
+            }
+    }
+}
+
 // 自定义色入口：彩虹色环 + 中心当前色，和方形推荐色一眼区分
 static void DrawRainbowRing(HDC hdc, RECT r, COLORREF center, bool sel)
 {
@@ -1006,11 +1065,11 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
     RECT rc;
     GetClientRect(hwnd, &rc);
 
-    HBRUSH bg = CreateSolidBrush(RGB(43, 45, 49));
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(64, 66, 72));
+    HBRUSH bg = CreateSolidBrush(RGB(35, 37, 41));
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(62, 65, 72));
     HGDIOBJ op = SelectObject(hdc, pen);
     HGDIOBJ ob = SelectObject(hdc, bg);
-    RoundRect(hdc, 0, 0, rc.right, rc.bottom, 10, 10);
+    RoundRect(hdc, 0, 0, rc.right, rc.bottom, 8, 8);
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     DeleteObject(bg);
@@ -1048,13 +1107,18 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         DeleteObject(sp);
     }
 
-    // 6 个推荐色 + 自定义色
+    // 马赛克：4 种风格；其它工具：6 个推荐色 + 自定义色
     int cy1 = CB_H1 / 2;
-    for (int i = 0; i < 6; ++i) {
-        RECT r{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
-        DrawCell(hdc, r, kPalette[i], g_color == kPalette[i]);
-    }
-    {
+    if (g_tool == T_MOSAIC) {
+        for (int i = 0; i < 4; ++i) {
+            RECT r{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
+            DrawStyleCell(hdc, r, i, g_mosaicStyle == i);
+        }
+    } else {
+        for (int i = 0; i < 6; ++i) {
+            RECT r{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
+            DrawCell(hdc, r, kPalette[i], g_color == kPalette[i]);
+        }
         RECT r{ SwatchX(6), cy1 - CB_SW / 2, SwatchX(6) + CB_SW, cy1 + CB_SW / 2 };
         DrawRainbowRing(hdc, r, g_customColor, g_color == g_customColor);
     }
@@ -1316,6 +1380,17 @@ static bool CbarCellAt(int x, int y, RECT& r, wchar_t* txt, size_t cap)
             }
         }
     }
+    if (g_tool == T_MOSAIC) {
+        static const wchar_t* kStyleName[4] = { L"传统马赛克", L"高斯模糊", L"粗颗粒", L"噪点磨砂" };
+        for (int i = 0; i < 4; ++i) {
+            if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+                r = RECT{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
+                wcscpy_s(txt, cap, kStyleName[i]);
+                return true;
+            }
+        }
+        return false;
+    }
     for (int i = 0; i < 6; ++i) {
         if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
             r = RECT{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
@@ -1414,6 +1489,19 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
             }
         }
+        if (g_tool == T_MOSAIC) {
+            for (int i = 0; i < 4; ++i) {
+                if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW &&
+                    y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+                    HidePicker(); HideFontList();
+                    g_mosaicStyle = i;
+                    LogF("mosaic style -> %d", i);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
+            return 0;
+        }
         for (int i = 0; i < 6; ++i) {
             if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW &&
                 y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
@@ -1429,13 +1517,8 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
             HideFontList();
             // 取色器开着时再点：取色器和整条面板一起收起
-            if (PickerVisible() && g_pickTarget == 0) {
-                HidePicker();
-                g_cbarOpen = false;
-                UpdateToolbar();
-            } else {
-                ShowPicker(0);
-            }
+            if (PickerVisible() && g_pickTarget == 0) HidePicker();   // 再点只收取色器，面板保留
+            else ShowPicker(0);
             return 0;
         }
         if (g_tool == T_TEXT) {
@@ -1449,13 +1532,8 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             if (x >= BgColorX() && x < BgColorX() + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
                 HideFontList();
-                if (PickerVisible() && g_pickTarget == 1) {
-                    HidePicker();
-                    g_cbarOpen = false;
-                    UpdateToolbar();
-                } else {
-                    ShowPicker(1);
-                }
+                if (PickerVisible() && g_pickTarget == 1) HidePicker();   // 再点只收取色器，面板保留
+                else ShowPicker(1);
                 return 0;
             }
             int y2 = CB_H1 + 2;
@@ -2112,6 +2190,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     g_pending.b     = p;
                     g_pending.color = g_color;
                     g_pending.width = g_width;
+                    g_pending.style = g_mosaicStyle;
                     g_pending.pts.clear();
                     g_pending.pts.push_back(p);
                     g_pendingActive = true;
@@ -2366,10 +2445,10 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 // ============================================================
 //  工具栏
 // ============================================================
-static const int TB_BTN   = 34;
-static const int TB_PAD   = 8;
-static const int TB_SEP   = 10;
-static const int TB_H     = 46;
+static const int TB_BTN   = 28;
+static const int TB_PAD   = 6;
+static const int TB_SEP   = 8;
+static const int TB_H     = 36;
 static const int TB_COUNT = 14;
 
 static int ButtonX(int i)
@@ -2567,11 +2646,11 @@ static void PaintToolbar(HWND hwnd, HDC hdc)
     RECT rc;
     GetClientRect(hwnd, &rc);
 
-    HBRUSH bg = CreateSolidBrush(RGB(43, 45, 49));
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(64, 66, 72));
+    HBRUSH bg = CreateSolidBrush(RGB(35, 37, 41));
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(62, 65, 72));
     HGDIOBJ op = SelectObject(hdc, pen);
     HGDIOBJ ob = SelectObject(hdc, bg);
-    RoundRect(hdc, 0, 0, rc.right, rc.bottom, 10, 10);
+    RoundRect(hdc, 0, 0, rc.right, rc.bottom, 8, 8);
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     DeleteObject(bg);
@@ -2585,7 +2664,7 @@ static void PaintToolbar(HWND hwnd, HDC hdc)
         if (i == 9) enabled = !g_redo.empty();
 
         if (active || g_hoverBtn == i) {
-            HBRUSH b = CreateSolidBrush(active ? RGB(47, 111, 237) : RGB(60, 62, 68));
+            HBRUSH b = CreateSolidBrush(active ? RGB(47, 111, 237) : RGB(56, 59, 66));
             HGDIOBJ ob2 = SelectObject(hdc, b);
             HGDIOBJ op2 = SelectObject(hdc, GetStockObject(NULL_PEN));
             RoundRect(hdc, bx + 2, TB_PAD + 2, bx + TB_BTN - 2, TB_PAD + TB_BTN - 2, 6, 6);
@@ -2966,9 +3045,9 @@ void UpdateToolbar()
         } else {
             int cw = CbarWidth(), ch = CbarHeight();
             int cx = x;
-            int cy = y + h + 6;
-            if (cy + ch > mr.bottom) cy = y - 6 - ch;
-            if (cy < mr.top) cy = std::min<LONG>(mr.bottom - ch, y + h + 6);
+            int cy = y + h + 3;
+            if (cy + ch > mr.bottom) cy = y - 3 - ch;
+            if (cy < mr.top) cy = std::min<LONG>(mr.bottom - ch, y + h + 3);
             if (cx + cw > mr.right) cx = mr.right - cw - 8;
             if (cx < mr.left) cx = mr.left + 8;
 
@@ -3015,6 +3094,8 @@ void OpenOverlay()
     g_shapes.clear();
     g_redo.clear();
     g_pendingActive = false;
+    g_width       = 3;          // 每次截图默认线宽 3px
+    g_mosaicStyle = 0;          // 默认传统马赛克
     g_hasSel   = false;
     g_tool     = T_NONE;
     g_dragMode = 0;
