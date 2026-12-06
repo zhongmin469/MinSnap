@@ -24,6 +24,43 @@ bool g_hasSel = false;
 HWND g_toolbar = nullptr;
 std::vector<HWND> g_overlays;
 
+// ---------------- 界面主题（深色 / 浅色） ----------------
+bool g_lightTheme = false;      // 由设置里的 theme=light|dark 决定
+
+struct UiTheme {
+    COLORREF barBg, barBorder, iconFg, iconDim, pillSel, pillHover;
+    COLORREF panelBg, panelBorder, divider;
+    COLORREF fieldBg, fieldBorder, hoverBg, text, textDim, tri, streak;
+    COLORREF labelBg, labelBorder, labelFg;
+    COLORREF tipBg, tipBorder, tipFg;
+};
+
+static const UiTheme kDarkTheme = {
+    RGB(35, 37, 41),   RGB(66, 69, 76),   RGB(238, 238, 240), RGB(104, 108, 116),
+    RGB(47, 111, 237), RGB(56, 59, 66),
+    RGB(35, 37, 41),   RGB(66, 69, 76),   RGB(66, 69, 76),
+    RGB(33, 35, 39),   RGB(70, 72, 78),   RGB(58, 61, 68),
+    RGB(238, 238, 240), RGB(140, 144, 152), RGB(206, 209, 216), RGB(240, 240, 240),
+    RGB(35, 37, 41),   RGB(72, 75, 82),   RGB(250, 250, 252),
+    RGB(253, 253, 250), RGB(178, 178, 180), RGB(28, 28, 30)
+};
+
+static const UiTheme kLightTheme = {
+    RGB(252, 252, 253), RGB(203, 206, 212), RGB(56, 60, 68),  RGB(166, 170, 179),
+    RGB(47, 111, 237),  RGB(232, 234, 240),
+    RGB(252, 252, 253), RGB(203, 206, 212), RGB(214, 216, 221),
+    RGB(244, 245, 248), RGB(205, 207, 213), RGB(233, 235, 240),
+    RGB(56, 60, 68),    RGB(126, 131, 140), RGB(118, 122, 130), RGB(94, 98, 106),
+    RGB(250, 250, 252), RGB(178, 181, 188), RGB(38, 42, 50),
+    RGB(253, 253, 250), RGB(178, 178, 180), RGB(28, 28, 30)
+};
+
+static const UiTheme& Th() { return g_lightTheme ? kLightTheme : kDarkTheme; }
+static Gdiplus::Color ToC(COLORREF c)
+{
+    return Gdiplus::Color(255, GetRValue(c), GetGValue(c), GetBValue(c));
+}
+
 // ---------------- 面板绘制（GDI+ 抗锯齿，圆角/圆头/色环都干净） ----------------
 static void RoundPath(Gdiplus::GraphicsPath& p, Gdiplus::RectF rc, float r)
 {
@@ -68,6 +105,9 @@ static WNDPROC g_editProc = nullptr;
 static RECT    g_editBox{};              // 正在编辑的文本框（虚拟坐标）
 static int     g_editIdx = -1;
 static int     g_editFont = 22;          // 开框时的字号，避免中途改字号影响已输入内容
+static int     g_editShape = -1;         // 正在改的已有文字图层（-1 = 新建）
+static int     g_moveIdx   = -1;         // Ctrl 拖动时被选中的标注下标
+static RECT    ShapeBox(const Shape& s); // 前置声明：描边 / 移动都要用
 
 // 上一帧放大镜占用区域（虚拟坐标），用于局部刷新
 static RECT    g_magAll{};
@@ -201,14 +241,14 @@ static void DrawLabelBox(HDC hdc, int x, int y, const wchar_t* text, HFONT font)
         Gdiplus::RectF rr((REAL)x + 0.5f, (REAL)y + 0.5f, (REAL)w - 1.0f, (REAL)h - 1.0f);
         Gdiplus::GraphicsPath p;
         RoundPath(p, rr, 5.0f);
-        Gdiplus::SolidBrush bg(Gdiplus::Color(255, 35, 37, 41));
+        Gdiplus::SolidBrush bg(ToC(Th().labelBg));
         g.FillPath(&bg, &p);
-        Gdiplus::Pen pen(Gdiplus::Color(255, 72, 75, 82), 1.0f);
+        Gdiplus::Pen pen(ToC(Th().labelBorder), 1.0f);
         g.DrawPath(&pen, &p);
     }
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(250, 250, 252));
+    SetTextColor(hdc, Th().labelFg);
     RECT tr{ x + 7, y + 4, x + w, y + h };
     DrawTextW(hdc, text, -1, &tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
 
@@ -1225,9 +1265,9 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         Gdiplus::RectF r(0.5f, 0.5f, (REAL)rc.right - 1.0f, (REAL)rc.bottom - 1.0f);
         Gdiplus::GraphicsPath p;
         RoundPath(p, r, 8.0f);
-        Gdiplus::SolidBrush bg(Gdiplus::Color(255, 35, 37, 41));
+        Gdiplus::SolidBrush bg(ToC(Th().panelBg));
         g.FillPath(&bg, &p);
-        Gdiplus::Pen pen(Gdiplus::Color(255, 66, 69, 76), 1.0f);
+        Gdiplus::Pen pen(ToC(Th().panelBorder), 1.0f);
         g.DrawPath(&pen, &p);
     }
 
@@ -1245,7 +1285,7 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
                                   (REAL)(r.right - r.left), (REAL)(r.bottom - r.top));
                 Gdiplus::GraphicsPath p;
                 RoundPath(p, rc, 5.0f);
-                Gdiplus::SolidBrush b(Gdiplus::Color(255, 47, 111, 237));
+                Gdiplus::SolidBrush b(ToC(Th().pillSel));
                 g.FillPath(&b, &p);
             }
         }
@@ -1253,12 +1293,12 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
             Gdiplus::Graphics g(hdc);
             GdiPlusBegin(g);
             for (int j = 0; j < 5; ++j) {
-                Gdiplus::Pen p(Gdiplus::Color(255, 240, 240, 240), (REAL)kWidths[j]);
+                Gdiplus::Pen p(ToC(Th().streak), (REAL)kWidths[j]);
                 p.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
                 g.DrawLine(&p, (REAL)(WidthX(j) + 5), (REAL)cy,
                                (REAL)(WidthX(j) + CB_SW - 5), (REAL)cy);
             }
-            Gdiplus::Pen sp(Gdiplus::Color(255, 66, 69, 76), 1.0f);
+            Gdiplus::Pen sp(ToC(Th().panelBorder), 1.0f);
             g.DrawLine(&sp, (REAL)WidthX(5) + 2, 7.0f, (REAL)WidthX(5) + 2, (REAL)(CB_H1 - 7));
         }
     }
@@ -1291,7 +1331,7 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         {
             HFONT f = TextFont(12, 0);
             HGDIOBJ of = SelectObject(hdc, f);
-            SetTextColor(hdc, RGB(140, 144, 152));
+            SetTextColor(hdc, Th().textDim);
             SetBkMode(hdc, TRANSPARENT);
             RECT tr{ ArrowStyleX(ARROW_STYLES) + 6, y2, ArrowStyleX(ARROW_STYLES) + 78, y2 + CB_SW + 2 };
             DrawTextW(hdc, L"箭头样式", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -1302,7 +1342,7 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
     // 文字工具：底色（透明 / 指定色）+ 第二行字体与字号
     if (g_tool == T_TEXT) {
         int sep = SwatchX(6) + CB_SW + 6;
-        HPEN sp = CreatePen(PS_SOLID, 1, RGB(66, 69, 76));
+        HPEN sp = CreatePen(PS_SOLID, 1, Th().panelBorder);
         HGDIOBJ o1 = SelectObject(hdc, sp);
         MoveToEx(hdc, sep, 7, nullptr);
         LineTo(hdc, sep, CB_H1 - 7);
@@ -1342,22 +1382,22 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
                              (REAL)(fr.right - fr.left), (REAL)(fr.bottom - fr.top));
             Gdiplus::GraphicsPath p;
             RoundPath(p, r, 6.0f);
-            Gdiplus::SolidBrush b(Gdiplus::Color(255, 33, 35, 39));
+            Gdiplus::SolidBrush b(ToC(Th().fieldBg));
             g.FillPath(&b, &p);
-            Gdiplus::Pen pn(Gdiplus::Color(255, 70, 72, 78), 1.0f);
+            Gdiplus::Pen pn(ToC(Th().fieldBorder), 1.0f);
             g.DrawPath(&pn, &p);
         }
         {
             HFONT f = TextFont(14, g_fontFace);
             HGDIOBJ of = SelectObject(hdc, f);
-            SetTextColor(hdc, RGB(238, 238, 240));
+            SetTextColor(hdc, Th().text);
             RECT tr = fr; tr.left += 10; tr.right -= 24;
             DrawTextW(hdc, kFaceLabel[g_fontFace], -1, &tr,
                       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(hdc, of);
             POINT dt[3]{ { fr.right - 17, fr.top + 13 }, { fr.right - 9, fr.top + 13 },
                          { fr.right - 13, fr.top + 18 } };
-            HBRUSH b = CreateSolidBrush(RGB(200, 203, 210));
+            HBRUSH b = CreateSolidBrush(Th().tri);
             HGDIOBJ ob2 = SelectObject(hdc, b);
             HGDIOBJ op2 = SelectObject(hdc, GetStockObject(NULL_PEN));
             Polygon(hdc, dt, 3);
@@ -1377,11 +1417,11 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
                              (REAL)(box.right - box.left), (REAL)(box.bottom - box.top));
             Gdiplus::GraphicsPath p;
             RoundPath(p, r, 6.0f);
-            Gdiplus::SolidBrush b(Gdiplus::Color(255, 33, 35, 39));
+            Gdiplus::SolidBrush b(ToC(Th().fieldBg));
             g.FillPath(&b, &p);
-            Gdiplus::Pen pn(Gdiplus::Color(255, 70, 72, 78), 1.0f);
+            Gdiplus::Pen pn(ToC(Th().fieldBorder), 1.0f);
             g.DrawPath(&pn, &p);
-            Gdiplus::Pen sep(Gdiplus::Color(255, 62, 65, 72), 1.0f);
+            Gdiplus::Pen sep(ToC(Th().divider), 1.0f);
             g.DrawLine(&sep, (REAL)(box.left + SPIN_EDIT), (REAL)box.top + 2.0f,
                              (REAL)(box.left + SPIN_EDIT), (REAL)box.bottom - 2.0f);
             g.DrawLine(&sep, (REAL)(box.left + SPIN_EDIT), (REAL)midY,
@@ -1391,7 +1431,7 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         auto tri = [&](int cx, int cy, bool up) {
             Gdiplus::Graphics g(hdc);
             GdiPlusBegin(g);
-            Gdiplus::SolidBrush b(Gdiplus::Color(255, 206, 209, 216));
+            Gdiplus::SolidBrush b(ToC(Th().tri));
             Gdiplus::PointF p[3];
             if (up) { p[0] = Gdiplus::PointF((REAL)cx - 3.6f, (REAL)cy + 1.8f);
                       p[1] = Gdiplus::PointF((REAL)cx + 3.6f, (REAL)cy + 1.8f);
@@ -1447,8 +1487,8 @@ static LRESULT CALLBACK FontProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT rc; GetClientRect(hwnd, &rc);
-        HBRUSH bg = CreateSolidBrush(RGB(33, 35, 39));
-        HPEN pen = CreatePen(PS_SOLID, 1, RGB(70, 72, 78));
+        HBRUSH bg = CreateSolidBrush(Th().fieldBg);
+        HPEN pen = CreatePen(PS_SOLID, 1, Th().fieldBorder);
         HGDIOBJ o1 = SelectObject(hdc, pen);
         HGDIOBJ o2 = SelectObject(hdc, bg);
         RoundRect(hdc, 0, 0, rc.right, rc.bottom, 8, 8);
@@ -1460,7 +1500,7 @@ static LRESULT CALLBACK FontProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         for (int i = 0; i < FontFaceCount(); ++i) {
             RECT r{ 4, 4 + i * FL_ROW, rc.right - 4, 4 + (i + 1) * FL_ROW };
             if (i == g_fontHover || i == g_fontFace) {
-                COLORREF c = (i == g_fontFace) ? RGB(47, 111, 237) : RGB(58, 61, 68);
+                COLORREF c = (i == g_fontFace) ? Th().pillSel : Th().hoverBg;
                 HBRUSH b = CreateSolidBrush(c);
                 HGDIOBJ ob = SelectObject(hdc, b);
                 HGDIOBJ op = SelectObject(hdc, GetStockObject(NULL_PEN));
@@ -1471,7 +1511,7 @@ static LRESULT CALLBACK FontProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             HFONT f = TextFont(14, i);
             HGDIOBJ of = SelectObject(hdc, f);
-            SetTextColor(hdc, RGB(238, 238, 240));
+            SetTextColor(hdc, Th().text);
             RECT tr = r; tr.left += 10;
             DrawTextW(hdc, kFaceLabel[i], -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(hdc, of);
@@ -1637,7 +1677,15 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        PaintColorbar(hwnd, hdc);
+        RECT rc{}; GetClientRect(hwnd, &rc);
+        HDC memDC = CreateCompatibleDC(hdc);
+        HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
+        PaintColorbar(hwnd, memDC);
+        BitBlt(hdc, 0, 0, rc.right, rc.bottom, memDC, 0, 0, SRCCOPY);
+        SelectObject(memDC, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(memDC);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1647,10 +1695,10 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CTLCOLOREDIT: {
         // 字号输入框跟着深色面板走，别露出一块系统白底
         HDC hdc = (HDC)wp;
-        SetTextColor(hdc, RGB(238, 238, 240));
-        SetBkColor(hdc, RGB(33, 35, 39));
+        SetTextColor(hdc, Th().text);
+        SetBkColor(hdc, Th().fieldBg);
         static HBRUSH sb = nullptr;
-        if (!sb) sb = CreateSolidBrush(RGB(33, 35, 39));
+        if (!sb) sb = CreateSolidBrush(Th().fieldBg);
         return (LRESULT)sb;
     }
 
@@ -1986,6 +2034,20 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
         DeleteObject(bp);
     }
 
+    // 拖动已有标注（Ctrl + 拖）时也描一圈虚线，知道在挪哪一层
+    if (!g_edit && g_dragMode == 7 && g_moveIdx >= 0 && g_moveIdx < (int)g_shapes.size()) {
+        RECT b = ShapeBox(g_shapes[g_moveIdx]);
+        RECT r{ b.left - m.rect.left - 2, b.top - m.rect.top - 2,
+                b.right - m.rect.left + 2, b.bottom - m.rect.top + 2 };
+        HPEN bp = CreatePen(PS_DOT, 1, RGB(47, 111, 237));
+        HGDIOBJ op = SelectObject(hdc, bp);
+        HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, r.left, r.top, r.right, r.bottom);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(bp);
+    }
+
     // 尺寸标签只画在选区左上角所在屏
     RECT monitor = m.rect;
     POINT tl{ g_sel.left, g_sel.top };
@@ -2050,7 +2112,6 @@ static void ApplyResize(POINT p)
 // ---------------- 选区 / 标注整体移动 ----------------
 static RECT g_selSnap{ 0, 0, 0, 0 };
 static std::vector<Shape> g_shapesSnap;
-static int  g_moveIdx = -1;          // Ctrl 拖动时被选中的标注下标
 
 static void OffsetShape(Shape& s, int dx, int dy)
 {
@@ -2129,17 +2190,36 @@ static void CommitText()
     wchar_t buf[2048]{};
     GetWindowTextW(h, buf, 2048);
 
-    RECT box = g_editBox;
-    int  fh  = g_editFont;
+    RECT box   = g_editBox;
+    int  fh    = g_editFont;
+    int  sidx  = g_editShape;
 
     DestroyWindow(h);
-    g_editIdx = -1;
+    g_editIdx   = -1;
+    g_editShape = -1;
 
     std::wstring t = buf;
     while (!t.empty() && (t.back() == L'\r' || t.back() == L'\n' || t.back() == L' ' || t.back() == L'\t'))
         t.pop_back();
 
-    if (!t.empty()) {
+    if (sidx >= 0 && sidx < (int)g_shapes.size()) {
+        // 改的是已有文字图层：内容清空就当删掉这一层
+        Shape& s = g_shapes[sidx];
+        if (t.empty()) {
+            g_shapes.erase(g_shapes.begin() + sidx);
+            LogF("text layer %d removed (empty)", sidx);
+        } else {
+            s.text     = t;
+            s.a        = POINT{ box.left,  box.top };
+            s.b        = POINT{ box.right, box.bottom };
+            s.fontH    = fh;
+            s.fontFace = g_fontFace;
+            s.bg       = g_textBg;
+            s.color    = g_color;
+            LogF("text layer %d edited: %d chars", sidx, (int)t.size());
+        }
+        g_redo.clear();
+    } else if (!t.empty()) {
         Shape s;
         s.type  = T_TEXT;
         s.color = g_color;
@@ -2157,13 +2237,13 @@ static void CommitText()
     RefreshOverlays();
     UpdateToolbar();
 }
-
 static void CancelText()
 {
     if (!g_edit) return;
     HWND h = g_edit;
     g_edit = nullptr;
     g_editIdx = -1;
+    g_editShape = -1;
     DestroyWindow(h);
     RefreshOverlays();
 }
@@ -2202,7 +2282,8 @@ static LRESULT CALLBACK EditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 }
 
 // 在 boxVirt 处开一个多行输入框（内缩 2px，边框由父窗口绘制）
-static void StartTextEdit(HWND owner, RECT boxVirt)
+// base 非空 = 正在改一条已有的文字图层（shapeIdx 是它在 g_shapes 里的下标）
+static void StartTextEditOn(HWND owner, RECT boxVirt, const Shape* base, int shapeIdx)
 {
     CommitText();
     int idx = (int)GetWindowLongPtrW(owner, GWLP_USERDATA);
@@ -2210,9 +2291,17 @@ static void StartTextEdit(HWND owner, RECT boxVirt)
     const MonitorGrab& m = g_mons[idx];
 
     ClampToSel(boxVirt);
-    g_editBox  = boxVirt;
-    g_editIdx  = idx;
-    g_editFont = g_fontH;
+    g_editBox   = boxVirt;
+    g_editIdx   = idx;
+    g_editShape = base ? shapeIdx : -1;
+    if (base) {
+        g_editFont = base->fontH;
+        g_fontFace = base->fontFace;
+        g_color    = base->color;
+        g_textBg   = base->bg;
+    } else {
+        g_editFont = g_fontH;
+    }
 
     int lx = boxVirt.left - m.rect.left + 2;
     int ly = boxVirt.top - m.rect.top + 2;
@@ -2226,19 +2315,30 @@ static void StartTextEdit(HWND owner, RECT boxVirt)
                              ES_AUTOVSCROLL | ES_NOHIDESEL | ES_WANTRETURN,
                              lx, ly, lw, lh, owner, (HMENU)1001,
                              GetModuleHandleW(nullptr), nullptr);
-    if (!g_edit) { g_editIdx = -1; return; }
+    if (!g_edit) { g_editIdx = -1; g_editShape = -1; return; }
 
     SendMessageW(g_edit, WM_SETFONT, (WPARAM)TextFont(g_editFont, g_fontFace), TRUE);
     SendMessageW(g_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(2, 2));
     SendMessageW(g_edit, EM_SETLIMITTEXT, 2000, 0);
+    if (base && !base->text.empty()) {
+        SetWindowTextW(g_edit, base->text.c_str());
+        SendMessageW(g_edit, EM_SETSEL, (WPARAM)base->text.size(), -1);   // 光标落到末尾，接着往下改
+    }
     g_editProc = (WNDPROC)SetWindowLongPtrW(g_edit, GWLP_WNDPROC, (LONG_PTR)EditProc);
     SetFocus(g_edit);
-    HideToolbar();                 // 输入时收起工具栏，避免挡住文本框
     InvalidateRect(owner, nullptr, FALSE);
-    LogF("text edit: box %ldx%ld font %d", boxVirt.right - boxVirt.left,
-         boxVirt.bottom - boxVirt.top, g_editFont);
+    if (base)
+        LogF("text edit layer %d: box %ldx%ld font %d", shapeIdx,
+             boxVirt.right - boxVirt.left, boxVirt.bottom - boxVirt.top, g_editFont);
+    else
+        LogF("text edit: box %ldx%ld font %d",
+             boxVirt.right - boxVirt.left, boxVirt.bottom - boxVirt.top, g_editFont);
 }
 
+static void StartTextEdit(HWND owner, RECT boxVirt)
+{
+    StartTextEditOn(owner, boxVirt, nullptr, -1);
+}
 // ---------------- 覆盖层窗口过程 ----------------
 // 另存为：覆盖层是 TOPMOST，保存框必须指定 owner 且临时把覆盖层降级，否则会被压在下面看不见
 static bool SaveWithDialog(HWND owner)
@@ -2404,7 +2504,6 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_dragStart  = p;
                 g_selSnap    = g_sel;
                 g_shapesSnap = g_shapes;
-                HideToolbar();
             }
         } else if (g_tool != T_NONE) {
             int h = HitHandle(g_sel, p);
@@ -2412,7 +2511,6 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 // 工具激活时，边框 / 四角拖拽仍然是调整选区
                 g_dragMode = 3;
                 g_dragHandle = h;
-                HideToolbar();
             } else if (PtInRect(&g_sel, p)) {
                 // Ctrl + 左键：选中并拖动单个已有标注（再点一次切换到下层的对象）
                 if (GetKeyState(VK_CONTROL) & 0x8000) {
@@ -2438,6 +2536,21 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     }
                 }
                 if (g_tool == T_TEXT) {
+                    // 点在已有文字图层上：直接接着改这一条，不必重新拉框
+                    int hit = -1;
+                    for (int i = (int)g_shapes.size() - 1; i >= 0; --i) {
+                        if (g_shapes[i].type == T_TEXT && ShapeHit(g_shapes[i], p)) { hit = i; break; }
+                    }
+                    if (hit >= 0) {
+                        RECT box = Normalize(g_shapes[hit].a, g_shapes[hit].b);
+                        g_moveIdx = hit;
+                        Shape base = g_shapes[hit];     // 先拷贝：CommitText 里可能改动容器
+                        g_dragMode = 0;
+                        StartTextEditOn(hwnd, box, &base, hit);
+                        RefreshOverlays();
+                        UpdateToolbar();
+                        return 0;
+                    }
                     // 文本：按下后拖出文本框，松手才进输入
                     g_dragMode = 5;
                     g_pending.type   = T_TEXT;
@@ -2448,7 +2561,6 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     g_pending.width  = g_width;
                     g_pending.pts.clear();
                     g_pendingActive  = true;
-                    HideToolbar();
                 } else {
                     g_dragMode = 4;
                     g_pending.type  = g_tool;
@@ -2461,30 +2573,25 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     g_pending.pts.clear();
                     g_pending.pts.push_back(p);
                     g_pendingActive = true;
-                    HideToolbar();
                 }
             } else {
                 g_dragMode = 1;
                 g_dragStart = p;
                 g_sel = RECT{ p.x, p.y, p.x + 1, p.y + 1 };
-                HideToolbar();
             }
         } else {
             int h = HitHandle(g_sel, p);
             if (h >= 0) {
                 g_dragMode = 3;
                 g_dragHandle = h;
-                HideToolbar();
             } else if (PtInRect(&g_sel, p)) {
                 g_dragMode = 2;
                 g_dragStart = p;
                 g_selStart = g_sel;
-                HideToolbar();
             } else {
                 g_dragMode = 1;
                 g_dragStart = p;
                 g_sel = RECT{ p.x, p.y, p.x + 1, p.y + 1 };
-                HideToolbar();
             }
         }
         RefreshOverlays();
@@ -2738,13 +2845,45 @@ static const int TB_SEP   = 8;
 static const int TB_H     = 36;
 static const int TB_COUNT = 14;
 
+// 工具栏全表驱动：顺序 / 分组 / 图标 / 提示都写在这里
+// 布局：0 移动选区 | 1-7 工具 | 8-9 撤销重做 | 10-12 另存为、贴图、关闭 | 13 复制到剪贴板
+enum { TBK_TOOL = 0, TBK_ACT };
+enum { TBA_UNDO = 0, TBA_REDO, TBA_COPY, TBA_SAVE, TBA_PIN, TBA_CLOSE };
+
+struct TbBtnDef {
+    int            kind;       // TBK_TOOL / TBK_ACT
+    ToolType       tool;       // kind == TBK_TOOL 时有效
+    int            action;     // kind == TBK_ACT 时有效
+    int            icon;       // DrawIcon 图标下标
+    const wchar_t* tip;
+    bool           sepBefore;  // 前面留一段分组空隙
+};
+
+static const TbBtnDef kBtns[TB_COUNT] = {
+    { TBK_TOOL, T_MOVE,    0,          7, L"移动选区（连同标注一起拖动）  <V>", false },
+    { TBK_TOOL, T_RECT,    0,          0, L"矩形  <R>",                        false },
+    { TBK_TOOL, T_ELLIPSE, 0,          1, L"椭圆  <O>",                        false },
+    { TBK_TOOL, T_ARROW,   0,          2, L"箭头  <A>",                        false },
+    { TBK_TOOL, T_LINE,    0,          3, L"直线  <L>",                        false },
+    { TBK_TOOL, T_PEN,     0,          4, L"画笔  <P>",                        false },
+    { TBK_TOOL, T_TEXT,    0,          5, L"文字，拖动拉出文本框  <T>",        false },
+    { TBK_TOOL, T_MOSAIC,  0,          6, L"马赛克  <M>",                      false },
+    { TBK_ACT,  T_NONE,    TBA_UNDO,   8, L"撤销  <Ctrl+Z>",                   true  },
+    { TBK_ACT,  T_NONE,    TBA_REDO,   9, L"重做  <Ctrl+Y>",                   false },
+    { TBK_ACT,  T_NONE,    TBA_SAVE,  11, L"另存为…  <Ctrl+S>",                 true  },
+    { TBK_ACT,  T_NONE,    TBA_PIN,   12, L"贴图到屏幕",                        false },
+    { TBK_ACT,  T_NONE,    TBA_CLOSE, 13, L"关闭  <Esc>",                       false },
+    { TBK_ACT,  T_NONE,    TBA_COPY,  14, L"复制到剪贴板  <Ctrl+C>",            false },
+};
+
 static int ButtonX(int i)
 {
     int x = TB_PAD;
-    for (int k = 0; k < i; ++k) {
-        if (k == 8 || k == 10) x += TB_SEP;
+    for (int k = 0; k < i && k < TB_COUNT; ++k) {
+        if (kBtns[k].sepBefore) x += TB_SEP;
         x += TB_BTN;
     }
+    if (i >= 0 && i < TB_COUNT && kBtns[i].sepBefore) x += TB_SEP;
     return x;
 }
 
@@ -2760,6 +2899,13 @@ static int ButtonAt(int x, int y)
     return -1;
 }
 
+// 只刷一个按钮格子：整窗重绘是工具栏闪烁的主因
+static void InvalidateButton(HWND h, int i)
+{
+    if (!h || !IsWindow(h) || i < 0 || i >= TB_COUNT) return;
+    RECT r{ ButtonX(i) - 1, TB_PAD - 1, ButtonX(i) + TB_BTN + 1, TB_PAD + TB_BTN + 1 };
+    InvalidateRect(h, &r, FALSE);
+}
 // ---------------- 工具栏图标：GDI+ 扁平线性，统一 1.6px 笔画 + 圆头端点 ----------------
 static void IconTri(Gdiplus::Graphics& g, Gdiplus::Brush& br, REAL x, REAL y, double dir, REAL size)
 {
@@ -2828,14 +2974,10 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
     case 3:     // 直线
         g.DrawLine(&pen, L, B, R, T);
         break;
-    case 4: {   // 画笔：笔杆 + 实心笔尖
-        g.DrawLine(&pen, L + 3.2f, B - 3.2f, R - 1.4f, T + 1.4f);
-        Gdiplus::PointF nib[3] = {
-            Gdiplus::PointF(L, B),
-            Gdiplus::PointF(L + 4.4f, B - 1.6f),
-            Gdiplus::PointF(L + 1.6f, B - 4.4f)
-        };
-        g.FillPolygon(&br, nib, 3);
+    case 4: {   // 画笔：一笔 S 形曲线，和直线/箭头一眼区分
+        Gdiplus::GraphicsPath p;
+        p.AddBezier(L + 0.6f, B - 0.4f, L + 2.4f, T + 1.0f, R - 2.4f, B - 1.0f, R - 0.6f, T + 0.4f);
+        g.DrawPath(&pen, &p);
         break;
     }
     case 6:     // 马赛克：3×3 交错方块
@@ -2910,15 +3052,23 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
         g.DrawLine(&pen, L + 1.2f, T + 1.2f, R - 1.2f, B - 1.2f);
         g.DrawLine(&pen, R - 1.2f, T + 1.2f, L + 1.2f, B - 1.2f);
         break;
+    case 14: {  // 复制：对勾
+        Gdiplus::Pen ck(c, 1.9f);
+        ck.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+        ck.SetLineJoin(Gdiplus::LineJoinRound);
+        Gdiplus::GraphicsPath p;
+        p.AddLine(L + 0.6f, (REAL)cy + 0.4f, (REAL)cx - 1.4f, B - 0.6f);
+        p.AddLine((REAL)cx - 1.4f, B - 0.6f, R - 0.4f, T + 0.8f);
+        g.DrawPath(&ck, &p);
+        break;
+    }
     default:
         break;
     }
 }
-static void PaintToolbar(HWND hwnd, HDC hdc)
+static void PaintToolbar(HDC hdc, const RECT& rc)
 {
     EnsureGdiPlus();
-    RECT rc;
-    GetClientRect(hwnd, &rc);
 
     {
         Gdiplus::Graphics g(hdc);
@@ -2927,18 +3077,21 @@ static void PaintToolbar(HWND hwnd, HDC hdc)
                          (REAL)rc.right - rc.left - 1.0f, (REAL)rc.bottom - rc.top - 1.0f);
         Gdiplus::GraphicsPath p;
         RoundPath(p, r, 9.0f);
-        Gdiplus::SolidBrush bg(Gdiplus::Color(255, 35, 37, 41));
+        Gdiplus::SolidBrush bg(ToC(Th().barBg));
         g.FillPath(&bg, &p);
-        Gdiplus::Pen pen(Gdiplus::Color(255, 66, 69, 76), 1.0f);
+        Gdiplus::Pen pen(ToC(Th().barBorder), 1.0f);
         g.DrawPath(&pen, &p);
     }
 
     for (int i = 0; i < TB_COUNT; ++i) {
+        const TbBtnDef& b = kBtns[i];
         int bx = ButtonX(i);
-        bool active = (i < 8 && (int)g_tool == i + 1);
+        bool active  = (b.kind == TBK_TOOL && g_tool == b.tool);
         bool enabled = true;
-        if (i == 8) enabled = !g_shapes.empty();
-        if (i == 9) enabled = !g_redo.empty();
+        if (b.kind == TBK_ACT) {
+            if (b.action == TBA_UNDO)      enabled = !g_shapes.empty();
+            else if (b.action == TBA_REDO) enabled = !g_redo.empty();
+        }
 
         if (active || g_hoverBtn == i) {
             Gdiplus::Graphics g(hdc);
@@ -2947,13 +3100,12 @@ static void PaintToolbar(HWND hwnd, HDC hdc)
                              (REAL)TB_BTN - 4, (REAL)TB_BTN - 4);
             Gdiplus::GraphicsPath p;
             RoundPath(p, r, 6.0f);
-            Gdiplus::SolidBrush b(active ? Gdiplus::Color(255, 47, 111, 237)
-                                        : Gdiplus::Color(255, 56, 59, 66));
-            g.FillPath(&b, &p);
+            Gdiplus::SolidBrush pb(active ? ToC(Th().pillSel) : ToC(Th().pillHover));
+            g.FillPath(&pb, &p);
         }
 
-        COLORREF col = enabled ? RGB(238, 238, 240) : RGB(104, 108, 116);
-        DrawIcon(hdc, i, bx + TB_BTN / 2, TB_PAD + TB_BTN / 2, col);
+        DrawIcon(hdc, b.icon, bx + TB_BTN / 2, TB_PAD + TB_BTN / 2,
+                 enabled ? Th().iconFg : Th().iconDim);
     }
 }
 // ---------------- 悬浮提示 ----------------
@@ -2961,26 +3113,16 @@ static const wchar_t* kTipClass = L"SSTipWnd";
 static HWND g_tipWnd = nullptr;
 static wchar_t g_tipText[128] = L"";
 
-static const wchar_t* kTipText[TB_COUNT] = {
-    L"矩形  <R>",           L"椭圆  <O>",       L"箭头  <A>",      L"直线  <L>",
-    L"画笔  <P>",           L"文字，拖动拉出文本框  <T>",          L"马赛克  <M>",
-    L"移动选区（连同标注一起拖动）  <V>",
-    L"撤销  <Ctrl+Z>",      L"重做  <Ctrl+Y>",
-    L"复制到剪贴板  <Ctrl+C>",
-    L"另存为…  <Ctrl+S>",
-    L"贴图到屏幕",
-    L"关闭  <Esc>"
-};
+static int g_tipBtn = -1;          // 气泡当前指向的按钮
 
-// 提示气泡：浅底 + 深字 + 细边框（FastStone 那种系统提示的样子），
-// 深色工具栏上一眼就能看清，也不跟面板抢注意力。
+// 提示气泡：浅底 + 深字 + 细边框，深色/浅色工具栏上都看得清
 static void PaintTip(HWND hwnd, HDC hdc)
 {
     RECT rc;
     GetClientRect(hwnd, &rc);
 
-    HBRUSH bg  = CreateSolidBrush(RGB(253, 253, 250));
-    HPEN   pen = CreatePen(PS_SOLID, 1, RGB(178, 178, 180));
+    HBRUSH bg  = CreateSolidBrush(Th().tipBg);
+    HPEN   pen = CreatePen(PS_SOLID, 1, Th().tipBorder);
     HGDIOBJ op = SelectObject(hdc, pen);
     HGDIOBJ ob = SelectObject(hdc, bg);
     RoundRect(hdc, 0, 0, rc.right, rc.bottom, 5, 5);
@@ -2994,7 +3136,7 @@ static void PaintTip(HWND hwnd, HDC hdc)
     HFONT f = g_fontTip ? g_fontTip : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     HGDIOBJ of = SelectObject(hdc, f);
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(28, 28, 30));
+    SetTextColor(hdc, Th().tipFg);
     DrawTextW(hdc, g_tipText, -1, &rc,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(hdc, of);
@@ -3016,6 +3158,7 @@ static LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 static void HideTip()
 {
     g_tipText[0] = 0;
+    g_tipBtn = -1;
     if (g_tipWnd && IsWindow(g_tipWnd)) ShowWindow(g_tipWnd, SW_HIDE);
 }
 
@@ -3062,48 +3205,50 @@ static void ShowTip(int btn)
     GetWindowRect(g_toolbar, &tb);
     RECT r{ tb.left + ButtonX(btn), tb.top + TB_PAD,
             tb.left + ButtonX(btn) + TB_BTN, tb.top + TB_PAD + TB_BTN };
-    ShowTipAt(kTipText[btn], r, false);
+    g_tipBtn = btn;
+    ShowTipAt(kBtns[btn].tip, r, false);
 }
 
 static void ToolbarAction(int i)
 {
-    if (i < 0) return;
+    if (i < 0 || i >= TB_COUNT) return;
+    const TbBtnDef& b = kBtns[i];
 
-    if (i < 8) {
-        SetTool((ToolType)(i + 1));
+    if (b.kind == TBK_TOOL) {
+        SetTool(b.tool);
         if (g_activeOverlay && IsWindow(g_activeOverlay)) SetFocus(g_activeOverlay);
         return;
     }
 
-    switch (i) {
-    case 8:
+    switch (b.action) {
+    case TBA_UNDO:
         UndoShape();
         RefreshOverlays();
         break;
-    case 9:
+    case TBA_REDO:
         RedoShape();
         RefreshOverlays();
         break;
-    case 10: {
+    case TBA_COPY: {
         double t0 = NowMs();
         bool ok = CopySelectionToClipboard();
         LogF("clipboard %s in %.1f ms", ok ? "ok" : "FAILED", NowMs() - t0);
         PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after copy");
         break;
     }
-    case 11: {
+    case TBA_SAVE: {
         bool ok = SaveWithDialog(g_activeOverlay);
         LogF("save %s", ok ? "ok" : "cancel/fail");
         if (ok) PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after save");
         break;
     }
-    case 12: {
+    case TBA_PIN: {
         bool ok = PinSelection();
         LogF("pin %s", ok ? "ok" : "FAILED");
         if (ok) PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after pin");
         break;
     }
-    case 13:
+    case TBA_CLOSE:
         PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"close button");
         break;
     default:
@@ -3112,14 +3257,23 @@ static void ToolbarAction(int i)
     if (g_toolbar) InvalidateRect(g_toolbar, nullptr, FALSE);
     if (g_activeOverlay && IsWindow(g_activeOverlay)) SetFocus(g_activeOverlay);
 }
-
 static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        PaintToolbar(hwnd, hdc);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        int w = rc.right - rc.left, h = rc.bottom - rc.top;
+        HDC memDC = CreateCompatibleDC(hdc);
+        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
+        PaintToolbar(memDC, rc);
+        BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
+        SelectObject(memDC, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(memDC);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -3130,11 +3284,19 @@ static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         int b = ButtonAt(x, y);
         if (b != g_hoverBtn) {
+            int old = g_hoverBtn;
             g_hoverBtn = b;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            KillTimer(hwnd, TIP_TIMER);
-            HideTip();
-            if (b >= 0) SetTimer(hwnd, TIP_TIMER, kTipDelay, nullptr);   // 悬停 0.16s 就出提示
+            InvalidateButton(hwnd, old);      // 只刷离开/进入的两个格子
+            InvalidateButton(hwnd, b);
+            if (b < 0) {
+                KillTimer(hwnd, TIP_TIMER);
+                HideTip();
+            } else if (g_tipBtn >= 0) {
+                ShowTip(b);                   // 气泡已经在：换文案换位置，不隐藏重开
+            } else {
+                KillTimer(hwnd, TIP_TIMER);
+                SetTimer(hwnd, TIP_TIMER, kTipDelay, nullptr);   // 悬停 0.16s 就出提示
+            }
         }
         if (!g_tracking) {
             TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
@@ -3143,13 +3305,15 @@ static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     }
-    case WM_MOUSELEAVE:
+    case WM_MOUSELEAVE: {
         g_tracking = false;
+        int oldHover = g_hoverBtn;
         g_hoverBtn = -1;
+        InvalidateButton(hwnd, oldHover);
         KillTimer(hwnd, TIP_TIMER);
         HideTip();
-        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    }
 
     case WM_TIMER:
         if (wp == TIP_TIMER) {
@@ -3261,6 +3425,7 @@ void SetTool(ToolType t)
     if (t != g_tool) { HidePicker(); HideFontList(); }
     g_tool = t;
     if (g_toolbar) InvalidateRect(g_toolbar, nullptr, FALSE);
+    if (g_colorbar && IsWindow(g_colorbar)) InvalidateRect(g_colorbar, nullptr, FALSE);
     if (g_hasSel) UpdateToolbar();
     RefreshOverlays();
 }
@@ -3277,7 +3442,7 @@ void HideToolbar()
 
 void UpdateToolbar()
 {
-    if (!g_hasSel || g_dragMode != 0) {
+    if (!g_hasSel) {
         HideToolbar();
         return;
     }
@@ -3307,8 +3472,17 @@ void UpdateToolbar()
     if (x < mr.left) x = mr.left + 8;
     if (x + w > mr.right) x = mr.right - w - 8;
 
-    SetWindowPos(g_toolbar, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    InvalidateRect(g_toolbar, nullptr, FALSE);
+    // 工具栏常显：拖动选区 / 画标注时也不隐藏，但窗口原地不动，
+    // 位置没变就不重设窗口、不重绘 —— 否则每帧搬一次 TOPMOST 窗口就是"闪"
+    RECT cur{};
+    bool shown = IsWindowVisible(g_toolbar) != FALSE && GetWindowRect(g_toolbar, &cur) != FALSE;
+    bool moved = !shown || cur.left != x || cur.top != y ||
+                 cur.right - cur.left != w || cur.bottom - cur.top != h;
+    if (g_dragMode != 0 && shown) moved = false;
+    if (moved) {
+        SetWindowPos(g_toolbar, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(g_toolbar, nullptr, FALSE);
+    }
 
     // 工具激活且面板展开时，工具栏下方浮出颜色 / 线宽面板
     if (!g_colorbar) {
@@ -3331,7 +3505,15 @@ void UpdateToolbar()
             if (cx + cw > mr.right) cx = mr.right - cw - 8;
             if (cx < mr.left) cx = mr.left + 8;
 
-            SetWindowPos(g_colorbar, HWND_TOP, cx, cy, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            RECT cc{};
+            bool cshown = IsWindowVisible(g_colorbar) != FALSE && GetWindowRect(g_colorbar, &cc) != FALSE;
+            bool cmoved = !cshown || cc.left != cx || cc.top != cy ||
+                          cc.right - cc.left != cw || cc.bottom - cc.top != ch;
+            if (g_dragMode != 0 && cshown) cmoved = false;
+            if (cmoved) {
+                SetWindowPos(g_colorbar, HWND_TOP, cx, cy, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                InvalidateRect(g_colorbar, nullptr, FALSE);
+            }
 
             // 文字工具才需要的字号输入框
             if (g_tool == T_TEXT) {
@@ -3354,11 +3536,9 @@ void UpdateToolbar()
             } else if (g_editSize && IsWindow(g_editSize)) {
                 ShowWindow(g_editSize, SW_HIDE);
             }
-            InvalidateRect(g_colorbar, nullptr, FALSE);
         }
     }
 }
-
 void OpenOverlay()
 {
     if (g_overlayOpen) return;

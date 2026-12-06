@@ -29,6 +29,7 @@ enum {
     ID_ACT0, ID_ACT1, ID_ACT2, ID_ACT3,
     ID_BROWSE, ID_SLIDER, ID_CHK_TOP, ID_CHK_AUTO,
     ID_BTN_DEFAULT, ID_BTN_CANCEL, ID_BTN_SAVE, ID_BTN_CLOSE,
+    ID_THEME_DARK, ID_THEME_LIGHT,
     ID_EDIT_DIR = 200, ID_EDIT_NAME
 };
 
@@ -38,11 +39,13 @@ struct Draft {
     int  alpha   = 255;
     bool topmost = true;
     bool autostart = false;
+    int  theme   = 0;      // 0 深色 / 1 浅色（截图工具栏与面板）
 };
 
 struct Layout {
     RECT hotShot, hotPin, act[4], dirField, browse, nameField, slider, chkTop, chkAuto,
-         btnDefault, btnCancel, btnSave, btnClose;
+         btnDefault, btnCancel, btnSave, btnClose,
+        lblTheme, themeDark, themeLight;
 };
 
 static Draft     d;
@@ -113,6 +116,9 @@ static void ComputeLayout(int W, int H)
     L.nameField = { x + P(92), P(366), x + P(472), P(396) };
     L.slider    = { x + P(92), P(462), x + P(412), P(500) };
     L.chkTop    = { x, P(500), x + P(320), P(520) };
+    L.lblTheme  = { x + P(330), P(498), x + P(402), P(522) };
+    L.themeDark = { x + P(406), P(498), x + P(470), P(522) };
+    L.themeLight= { x + P(472), P(498), x + P(536), P(522) };
     L.chkAuto   = { x, P(560), x + P(320), P(580) };
 
     int by = H - P(52);
@@ -299,6 +305,20 @@ static void Paint(HDC dc, int W, int H)
         Text(dc, L"贴图窗口始终置顶", tr, COL_TEXT, g_fUi);
     }
 
+    // ---- 界面主题（影响截图时的工具栏 / 面板 / 提示） ----
+    Text(dc, L"界面主题", L.lblTheme, COL_TEXT, g_fUi);
+    {
+        bool dark = (d.theme == 0);
+        RoundBox(dc, L.themeDark, P(6), dark ? COL_ACC_DARK : (g_hover == ID_THEME_DARK ? COL_PANEL_H : COL_PANEL),
+                 dark ? COL_ACCENT : COL_BORDER, dark ? P(2) : 1);
+        Text(dc, L"深色", L.themeDark, dark ? COL_TEXT : COL_SUB, g_fSmall,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RoundBox(dc, L.themeLight, P(6), !dark ? COL_ACC_DARK : (g_hover == ID_THEME_LIGHT ? COL_PANEL_H : COL_PANEL),
+                 !dark ? COL_ACCENT : COL_BORDER, !dark ? P(2) : 1);
+        Text(dc, L"浅色", L.themeLight, !dark ? COL_TEXT : COL_SUB, g_fSmall,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
     // ---- 通用 ----
     Text(dc, L"通用", { x, P(534), x + P(200), P(552) }, COL_SUB, g_fSmall);
     DrawCheck(dc, L.chkAuto, d.autostart);
@@ -338,6 +358,8 @@ static int HitTest(POINT p)
     }
     if (InRect(L.chkTop, p)) return ID_CHK_TOP;
     if (InRect(L.chkAuto, p)) return ID_CHK_AUTO;
+    if (InRect(L.themeDark, p)) return ID_THEME_DARK;
+    if (InRect(L.themeLight, p)) return ID_THEME_LIGHT;
     return 0;
 }
 
@@ -427,6 +449,7 @@ static void LoadDraft()
     d.alpha     = g_cfg.pinAlpha;
     d.topmost   = g_cfg.pinTopmost;
     d.autostart = IsAutoStartEnabled();
+    d.theme     = g_cfg.theme;
     g_hotRec = 0;
     g_err.clear();
 
@@ -444,6 +467,7 @@ static void ResetDraft()
     d.alpha     = 255;
     d.topmost   = true;
     d.autostart = false;
+    d.theme     = 0;
     g_err.clear();
     g_hotRec = 0;
     if (g_edDir)  SetWindowTextW(g_edDir, d.dir.c_str());
@@ -490,14 +514,16 @@ static void Commit()
     g_cfg.afterAction  = d.action;
     g_cfg.pinAlpha     = d.alpha;
     g_cfg.pinTopmost   = d.topmost;
+    g_cfg.theme        = d.theme;
+    g_lightTheme       = (d.theme == 1);
 
     SaveSettings();
     SetPinsTopmost(d.topmost);
     if (d.autostart != IsAutoStartEnabled()) SetAutoStartEnabled(d.autostart);
     UpdateTrayTip();
 
-    LogF("settings applied (action=%d alpha=%d topmost=%d autostart=%d)",
-         g_cfg.afterAction, g_cfg.pinAlpha, (int)g_cfg.pinTopmost, (int)d.autostart);
+    LogF("settings applied (action=%d alpha=%d topmost=%d autostart=%d theme=%d)",
+         g_cfg.afterAction, g_cfg.pinAlpha, (int)g_cfg.pinTopmost, (int)d.autostart, g_cfg.theme);
 
     DestroyWindow(g_sw);
 }
@@ -701,6 +727,14 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case ID_CHK_AUTO:
             d.autostart = !d.autostart;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case ID_THEME_DARK:
+            d.theme = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case ID_THEME_LIGHT:
+            d.theme = 1;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         default:

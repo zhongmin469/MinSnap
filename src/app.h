@@ -131,9 +131,11 @@ struct Settings {
     std::wstring hotkeyShot  = L"F1";   // 空 = 不注册
     std::wstring hotkeyPin   = L"F3";
     bool         pinTopmost  = true;
+    int          theme       = 0;       // 0 深色 / 1 浅色（截图工具栏与面板）
 };
 
 extern Settings     g_cfg;
+extern bool         g_lightTheme;       // 浅色界面开关，LoadSettings 时赋值
 extern std::wstring g_iniPath;
 
 void         LoadSettings();

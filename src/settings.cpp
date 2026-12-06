@@ -107,6 +107,7 @@ void LoadSettings()
     g_cfg.hotkeyShot    = L"F1";
     g_cfg.hotkeyPin     = L"F3";
     g_cfg.pinTopmost    = true;
+    g_cfg.theme         = 0;
 
     g_iniPath = ExeDir() + L"\\Screenshotool.ini";
 
@@ -137,15 +138,19 @@ void LoadSettings()
         else if (k == L"hotkey_shot")   g_cfg.hotkeyShot = v;
         else if (k == L"hotkey_pin")    g_cfg.hotkeyPin = v;
         else if (k == L"pin_topmost")   g_cfg.pinTopmost = (v != L"0" && v != L"false");
+        else if (k == L"theme")         g_cfg.theme = (v == L"light") ? 1 : 0;
     }
+
+    g_lightTheme = (g_cfg.theme == 1);
 
     if (g_cfg.pinAlpha < 25)  g_cfg.pinAlpha = 25;
     if (g_cfg.pinAlpha > 255) g_cfg.pinAlpha = 255;
 
-    LogF("settings: dir=%ls action=%ls alpha=%d hot=%ls/%ls topmost=%d",
+    LogF("settings: dir=%ls action=%ls alpha=%d hot=%ls/%ls topmost=%d theme=%ls",
          g_cfg.saveDir.empty() ? L"(default)" : g_cfg.saveDir.c_str(),
          ActionName(g_cfg.afterAction), g_cfg.pinAlpha,
-         g_cfg.hotkeyShot.c_str(), g_cfg.hotkeyPin.c_str(), (int)g_cfg.pinTopmost);
+         g_cfg.hotkeyShot.c_str(), g_cfg.hotkeyPin.c_str(), (int)g_cfg.pinTopmost,
+         g_cfg.theme ? L"light" : L"dark");
 }
 
 void SaveSettings()
@@ -166,6 +171,7 @@ void SaveSettings()
     out += L"hotkey_shot=" + g_cfg.hotkeyShot + L"\n";
     out += L"hotkey_pin=" + g_cfg.hotkeyPin + L"\n";
     out += std::wstring(L"pin_topmost=") + (g_cfg.pinTopmost ? L"1" : L"0") + L"\n";
+    out += std::wstring(L"theme=") + (g_cfg.theme ? L"light" : L"dark") + L"\n";
 
     bool ok = WriteTextFile(g_iniPath, out);
     LogF("settings saved: %s", ok ? "ok" : "FAILED");
