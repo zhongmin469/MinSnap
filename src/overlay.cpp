@@ -398,17 +398,21 @@ static const COLORREF kPalette[6] = {
     RGB(255, 82, 82), RGB(255, 196, 0), RGB(64, 196, 120),
     RGB(47, 111, 237), RGB(255, 255, 255), RGB(24, 24, 26)
 };
-static const int kWidths[5] = { 2, 5, 8, 11, 14 };       // 5 档粗细（马赛克同时是模糊程度）
+static const int kWidths[5] = { 1, 3, 5, 7, 9 };        // 5 档粗细（马赛克同时是模糊程度）
 
 static const int CB_SW = 22, CB_GAP = 6, CB_PAD = 8;
 static const int CB_H1 = 34, CB_H2 = 78;                 // 单行 / 文字工具两行
-static const int CB_FW = 42, CB_FGAP = 4;                // 字体格子
 static const wchar_t* kFaceLabel[5] = { L"雅黑", L"宋体", L"楷体", L"等宽", L"黑体" };
-static const int SPIN_BTN = 20, SPIN_EDIT = 34;          // 字号 spin
+static const int FONT_W = 120;                           // 字体下拉按钮
+static const int SPIN_EDIT = 40, SPIN_BTNW = 16;         // 字号：数字 + 右侧上下箭头
 
 static bool g_cbarOpen = true;       // 点工具展开、再点收起
 static HWND g_editSize = nullptr;    // 字号输入框（色板子窗口）
 static bool g_sizeGuard = false;
+
+static const UINT TIP_TIMER = 11;    // 悬停提示计时（工具栏 / 色板 / 取色器共用）
+static RECT g_cbHoverRect{};         // 色板当前悬停格
+static bool g_cbTracking = false;
 
 static int CbarHeight() { return (g_tool == T_TEXT) ? CB_H2 : CB_H1; }
 
@@ -417,14 +421,25 @@ static int SwatchBase()   { return (g_tool == T_TEXT) ? CB_PAD : WidthX(5) + 8; 
 static int SwatchX(int i) { return SwatchBase() + i * (CB_SW + CB_GAP); }
 static int BgNoneX()      { return SwatchX(6) + CB_SW + 14; }
 static int BgColorX()     { return BgNoneX() + CB_SW + CB_GAP; }
-static int FontX(int i)   { return CB_PAD + i * (CB_FW + CB_FGAP); }
-static int SpinX()        { return 232; }
+static int FontX()        { return CB_PAD; }
+static int SpinX()        { return CB_PAD + FONT_W + 8; }
 
 static int CbarWidth()
 {
-    if (g_tool == T_TEXT) return SpinX() + 2 * SPIN_BTN + SPIN_EDIT + CB_PAD;
+    if (g_tool == T_TEXT) {
+        int row1 = BgColorX() + CB_SW + CB_PAD;
+        int row2 = SpinX() + SPIN_EDIT + SPIN_BTNW + CB_PAD;
+        return std::max(row1, row2);
+    }
     return SwatchX(6) + CB_SW + CB_PAD;
 }
+
+// 悬停提示 / 字体下拉（定义在后面）
+static void ShowTipAt(const wchar_t* text, RECT anchor, bool below);
+static void HideTip();
+static void HideFontList();
+static void ShowFontList();
+static bool FontListVisible();
 
 // ---------------- HSV <-> RGB ----------------
 static void RgbToHsv(COLORREF c, int& h, int& s, int& v)
@@ -704,6 +719,44 @@ static void PickerFromHue(int x)
     InvalidateRect(g_pickWnd, nullptr, FALSE);
 }
 
+static RECT g_pkHoverRect{};
+static bool g_pkTracking = false;
+
+static bool PickCellAt(int x, int y, RECT& r, wchar_t* txt, size_t cap)
+{
+    if (x >= PK_SVX && x < PK_SVX + PK_SVW && y >= PK_SVY && y < PK_SVY + PK_SVH) {
+        r = RECT{ PK_SVX, PK_SVY, PK_SVX + PK_SVW, PK_SVY + PK_SVH };
+        wcscpy_s(txt, cap, L"拖动选择饱和度 / 明度");
+        return true;
+    }
+    if (x >= PK_HUX && x < PK_HUX + PK_HUW && y >= PK_HUY - 3 && y < PK_HUY + PK_HUH + 3) {
+        r = RECT{ PK_HUX, PK_HUY, PK_HUX + PK_HUW, PK_HUY + PK_HUH };
+        wcscpy_s(txt, cap, L"色相");
+        return true;
+    }
+    if (x >= PK_PALX && x < PK_PALX + 26 && y >= PK_ROWY && y < PK_ROWY + 26) {
+        r = RECT{ PK_PALX, PK_ROWY, PK_PALX + 26, PK_ROWY + 26 };
+        wcscpy_s(txt, cap, L"从屏幕取色");
+        return true;
+    }
+    if (x >= PK_PALX + 64 && x < PK_PALX + 160 && y >= PK_ROWY && y < PK_ROWY + 26) {
+        r = RECT{ PK_PALX + 64, PK_ROWY, PK_PALX + 160, PK_ROWY + 26 };
+        wcscpy_s(txt, cap, L"十六进制颜色值");
+        return true;
+    }
+    for (int i = 0; i < 24; ++i) {
+        int cx = PK_PALX + (i % 8) * (PK_CELL + PK_CGAP);
+        int cy = PK_PALY + (i / 8) * (PK_CELL + PK_CGAP);
+        if (x >= cx && x < cx + PK_CELL && y >= cy && y < cy + PK_CELL) {
+            r = RECT{ cx, cy, cx + PK_CELL, cy + PK_CELL };
+            swprintf_s(txt, cap, L"#%02X%02X%02X",
+                       GetRValue(kPickPalette[i]), GetGValue(kPickPalette[i]), GetBValue(kPickPalette[i]));
+            return true;
+        }
+    }
+    return false;
+}
+
 static LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -752,9 +805,47 @@ static LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     }
-    case WM_MOUSEMOVE:
+    case WM_MOUSEMOVE: {
         if (g_pickDrag == 1) { PickerFromSv(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0; }
         if (g_pickDrag == 2) { PickerFromHue(GET_X_LPARAM(lp)); return 0; }
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        RECT r{}; wchar_t txt[128];
+        if (PickCellAt(x, y, r, txt, 128)) {
+            if (!EqualRect(&r, &g_pkHoverRect)) {
+                g_pkHoverRect = r;
+                KillTimer(hwnd, TIP_TIMER);
+                HideTip();
+                SetTimer(hwnd, TIP_TIMER, 420, nullptr);
+            }
+        } else if (!IsRectEmpty(&g_pkHoverRect)) {
+            g_pkHoverRect = {};
+            KillTimer(hwnd, TIP_TIMER);
+            HideTip();
+        }
+        if (!g_pkTracking) {
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+            g_pkTracking = true;
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_pkTracking = false;
+        g_pkHoverRect = {};
+        KillTimer(hwnd, TIP_TIMER);
+        HideTip();
+        return 0;
+    case WM_TIMER:
+        if (wp == TIP_TIMER) {
+            KillTimer(hwnd, TIP_TIMER);
+            POINT pt; GetCursorPos(&pt);
+            RECT wr; GetWindowRect(hwnd, &wr);
+            RECT r{}; wchar_t txt[128];
+            if (PickCellAt(pt.x - wr.left, pt.y - wr.top, r, txt, 128)) {
+                OffsetRect(&r, wr.left, wr.top);
+                ShowTipAt(txt, r, true);
+            }
+        }
         return 0;
 
     case WM_LBUTTONUP:
@@ -799,7 +890,12 @@ static void HidePicker()
         DestroyWindow(g_pickHex);
         g_pickHex = nullptr;
     }
-    if (g_pickWnd && IsWindow(g_pickWnd)) ShowWindow(g_pickWnd, SW_HIDE);
+    if (g_pickWnd && IsWindow(g_pickWnd)) {
+        KillTimer(g_pickWnd, TIP_TIMER);
+        ShowWindow(g_pickWnd, SW_HIDE);
+    }
+    g_pkHoverRect = {};
+    HideTip();
     g_pickDrag = 0;
 }
 
@@ -873,6 +969,38 @@ static void DrawCell(HDC hdc, RECT r, COLORREF fill, bool sel)
     DeleteObject(p);
 }
 
+// 自定义色入口：彩虹色环 + 中心当前色，和方形推荐色一眼区分
+static void DrawRainbowRing(HDC hdc, RECT r, COLORREF center, bool sel)
+{
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const int R = 8;
+    for (int i = 0; i < 36; ++i) {
+        double a0 = i * 6.2831853 / 36, a1 = (i + 1) * 6.2831853 / 36;
+        HPEN pn = CreatePen(PS_SOLID, 4, HsvToRgb(i * 10, 255, 255));
+        HGDIOBJ o = SelectObject(hdc, pn);
+        MoveToEx(hdc, cx + (int)(cos(a0) * R), cy + (int)(sin(a0) * R), nullptr);
+        LineTo(hdc, cx + (int)(cos(a1) * R), cy + (int)(sin(a1) * R));
+        SelectObject(hdc, o);
+        DeleteObject(pn);
+    }
+    HBRUSH b = CreateSolidBrush(center);
+    HGDIOBJ ob = SelectObject(hdc, b);
+    HGDIOBJ op = SelectObject(hdc, GetStockObject(NULL_PEN));
+    Ellipse(hdc, cx - 5, cy - 5, cx + 5, cy + 5);
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
+    DeleteObject(b);
+    if (sel) {
+        HPEN pn = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+        HGDIOBJ o = SelectObject(hdc, pn);
+        HGDIOBJ ob2 = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Ellipse(hdc, r.left, r.top, r.right, r.bottom);
+        SelectObject(hdc, ob2);
+        SelectObject(hdc, o);
+        DeleteObject(pn);
+    }
+}
+
 static void PaintColorbar(HWND hwnd, HDC hdc)
 {
     RECT rc;
@@ -928,16 +1056,7 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
     }
     {
         RECT r{ SwatchX(6), cy1 - CB_SW / 2, SwatchX(6) + CB_SW, cy1 + CB_SW / 2 };
-        DrawCell(hdc, r, g_customColor, g_color == g_customColor);
-        // 小“+”角标：提示这是自定义色入口
-        HPEN p = CreatePen(PS_SOLID, 1, RGB(250, 250, 250));
-        HGDIOBJ o = SelectObject(hdc, p);
-        MoveToEx(hdc, r.right - 7, r.bottom - 4, nullptr);
-        LineTo(hdc, r.right - 3, r.bottom - 4);
-        MoveToEx(hdc, r.right - 5, r.bottom - 6, nullptr);
-        LineTo(hdc, r.right - 5, r.bottom - 2);
-        SelectObject(hdc, o);
-        DeleteObject(p);
+        DrawRainbowRing(hdc, r, g_customColor, g_color == g_customColor);
     }
 
     // 文字工具：底色（透明 / 指定色）+ 第二行字体与字号
@@ -973,37 +1092,42 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         if (g_textBg == CLR_NONE) DrawChecker(hdc, rb, 5);
         else                      DrawCell(hdc, rb, g_textBg, true);
 
-        // 第二行：字体
+        // 第二行：字体下拉 + 字号（数字 + 右侧上下箭头）
         int y2 = CB_H1 + 2;
-        for (int i = 0; i < FontFaceCount(); ++i) {
-            if (i >= 4) break;
-            RECT r{ FontX(i), y2, FontX(i) + CB_FW, y2 + 30 };
-            if (i == g_fontFace) {
-                HBRUSH b = CreateSolidBrush(RGB(47, 111, 237));
-                HGDIOBJ ob2 = SelectObject(hdc, b);
-                HGDIOBJ op2 = SelectObject(hdc, GetStockObject(NULL_PEN));
-                RoundRect(hdc, r.left, r.top, r.right, r.bottom, 5, 5);
-                SelectObject(hdc, op2);
-                SelectObject(hdc, ob2);
-                DeleteObject(b);
-            }
-            HFONT f = TextFont(13, i);
+        RECT fr{ FontX(), y2, FontX() + FONT_W, y2 + 30 };
+        {
+            HBRUSH b = CreateSolidBrush(RGB(33, 35, 39));
+            HPEN pn = CreatePen(PS_SOLID, 1, RGB(70, 72, 78));
+            HGDIOBJ o3 = SelectObject(hdc, pn);
+            HGDIOBJ o4 = SelectObject(hdc, b);
+            RoundRect(hdc, fr.left, fr.top, fr.right, fr.bottom, 6, 6);
+            SelectObject(hdc, o4);
+            SelectObject(hdc, o3);
+            DeleteObject(b);
+            DeleteObject(pn);
+        }
+        {
+            HFONT f = TextFont(14, g_fontFace);
             HGDIOBJ of = SelectObject(hdc, f);
             SetTextColor(hdc, RGB(238, 238, 240));
-            DrawTextW(hdc, (i < 5 ? kFaceLabel[i] : FontFaceName(i)), -1, &r,
-                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            RECT tr = fr; tr.left += 10; tr.right -= 24;
+            DrawTextW(hdc, kFaceLabel[g_fontFace], -1, &tr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(hdc, of);
+            POINT dt[3]{ { fr.right - 17, fr.top + 13 }, { fr.right - 9, fr.top + 13 },
+                         { fr.right - 13, fr.top + 18 } };
+            HBRUSH b = CreateSolidBrush(RGB(200, 203, 210));
+            HGDIOBJ ob2 = SelectObject(hdc, b);
+            HGDIOBJ op2 = SelectObject(hdc, GetStockObject(NULL_PEN));
+            Polygon(hdc, dt, 3);
+            SelectObject(hdc, op2);
+            SelectObject(hdc, ob2);
+            DeleteObject(b);
         }
-        int sx = SpinX();
-        HFONT lf = g_fontTip;
-        HGDIOBJ of = SelectObject(hdc, lf);
-        SetTextColor(hdc, RGB(160, 164, 172));
-        RECT lr{ sx - 34, y2, sx - 4, y2 + 30 };
-        DrawTextW(hdc, L"字号", -1, &lr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(hdc, of);
 
-        // [-][ 数值 ][+] 外框（数值本身由 EDIT 画）
-        RECT box{ sx, y2 + 1, sx + 2 * SPIN_BTN + SPIN_EDIT, y2 + 29 };
+        // 字号：[ 数字 ][▲/▼]
+        int sx = SpinX();
+        RECT box{ sx, y2 + 1, sx + SPIN_EDIT + SPIN_BTNW, y2 + 29 };
         HBRUSH bb = CreateSolidBrush(RGB(33, 35, 39));
         HPEN bp = CreatePen(PS_SOLID, 1, RGB(70, 72, 78));
         o1 = SelectObject(hdc, bp);
@@ -1014,17 +1138,16 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         DeleteObject(bb);
         DeleteObject(bp);
 
-        // 分隔竖线
         HPEN vp = CreatePen(PS_SOLID, 1, RGB(70, 72, 78));
         o1 = SelectObject(hdc, vp);
-        MoveToEx(hdc, box.left + SPIN_BTN, box.top + 3, nullptr);
-        LineTo(hdc, box.left + SPIN_BTN, box.bottom - 3);
-        MoveToEx(hdc, box.right - SPIN_BTN, box.top + 3, nullptr);
-        LineTo(hdc, box.right - SPIN_BTN, box.bottom - 3);
+        MoveToEx(hdc, box.left + SPIN_EDIT, box.top + 3, nullptr);
+        LineTo(hdc, box.left + SPIN_EDIT, box.bottom - 3);
+        int midY = (box.top + box.bottom) / 2;
+        MoveToEx(hdc, box.left + SPIN_EDIT, midY, nullptr);
+        LineTo(hdc, box.right - 3, midY);
         SelectObject(hdc, o1);
         DeleteObject(vp);
 
-        // 三角
         auto tri = [&](int cx, int cy, bool up) {
             POINT p[3];
             if (up) { p[0] = POINT{ cx - 4, cy + 2 }; p[1] = POINT{ cx + 4, cy + 2 }; p[2] = POINT{ cx, cy - 3 }; }
@@ -1037,10 +1160,9 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
             SelectObject(hdc, ob2);
             DeleteObject(b);
         };
-        tri(box.left + SPIN_BTN / 2, box.top + 10, true);
-        tri(box.left + SPIN_BTN / 2, box.bottom - 10, false);
-        tri(box.right - SPIN_BTN / 2, box.top + 10, true);
-        tri(box.right - SPIN_BTN / 2, box.bottom - 10, false);
+        int bx = box.left + SPIN_EDIT + SPIN_BTNW / 2;
+        tri(bx, box.top + 8, true);
+        tri(bx, box.bottom - 8, false);
     }
 }
 
@@ -1060,6 +1182,187 @@ static void ApplyFontSize()
         g_sizeGuard = false;
     }
     if (g_colorbar) InvalidateRect(g_colorbar, nullptr, FALSE);
+}
+
+// ---------------- 字体下拉列表 ----------------
+static const wchar_t* kFontClass = L"SSFontWnd";
+static HWND g_fontWnd = nullptr;
+static int  g_fontHover = -1;
+static bool g_fontTracking = false;
+static const int FL_ROW = 28, FL_W = 132;
+
+static bool FontListVisible() { return g_fontWnd && IsWindowVisible(g_fontWnd); }
+
+static void HideFontList()
+{
+    g_fontHover = -1;
+    if (g_fontWnd && IsWindow(g_fontWnd)) ShowWindow(g_fontWnd, SW_HIDE);
+}
+
+static LRESULT CALLBACK FontProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc; GetClientRect(hwnd, &rc);
+        HBRUSH bg = CreateSolidBrush(RGB(33, 35, 39));
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(70, 72, 78));
+        HGDIOBJ o1 = SelectObject(hdc, pen);
+        HGDIOBJ o2 = SelectObject(hdc, bg);
+        RoundRect(hdc, 0, 0, rc.right, rc.bottom, 8, 8);
+        SelectObject(hdc, o2);
+        SelectObject(hdc, o1);
+        DeleteObject(bg);
+        DeleteObject(pen);
+        SetBkMode(hdc, TRANSPARENT);
+        for (int i = 0; i < FontFaceCount(); ++i) {
+            RECT r{ 4, 4 + i * FL_ROW, rc.right - 4, 4 + (i + 1) * FL_ROW };
+            if (i == g_fontHover || i == g_fontFace) {
+                COLORREF c = (i == g_fontFace) ? RGB(47, 111, 237) : RGB(58, 61, 68);
+                HBRUSH b = CreateSolidBrush(c);
+                HGDIOBJ ob = SelectObject(hdc, b);
+                HGDIOBJ op = SelectObject(hdc, GetStockObject(NULL_PEN));
+                RoundRect(hdc, r.left, r.top, r.right, r.bottom, 5, 5);
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                DeleteObject(b);
+            }
+            HFONT f = TextFont(14, i);
+            HGDIOBJ of = SelectObject(hdc, f);
+            SetTextColor(hdc, RGB(238, 238, 240));
+            RECT tr = r; tr.left += 10;
+            DrawTextW(hdc, kFaceLabel[i], -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(hdc, of);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_MOUSEMOVE: {
+        int i = (GET_Y_LPARAM(lp) - 4) / FL_ROW;
+        if (i < 0 || i >= FontFaceCount()) i = -1;
+        if (i != g_fontHover) { g_fontHover = i; InvalidateRect(hwnd, nullptr, FALSE); }
+        if (!g_fontTracking) {
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+            g_fontTracking = true;
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_fontTracking = false;
+        g_fontHover = -1;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_LBUTTONUP: {
+        int i = (GET_Y_LPARAM(lp) - 4) / FL_ROW;
+        if (i >= 0 && i < FontFaceCount()) {
+            g_fontFace = i;
+            LogF("font face -> %d", i);
+            if (g_edit) {
+                SendMessageW(g_edit, WM_SETFONT, (WPARAM)TextFont(g_editFont, g_fontFace), TRUE);
+                InvalidateRect(g_edit, nullptr, TRUE);
+            }
+            if (g_colorbar) InvalidateRect(g_colorbar, nullptr, FALSE);
+        }
+        HideFontList();
+        if (g_edit) SetFocus(g_edit);
+        else if (g_activeOverlay && IsWindow(g_activeOverlay)) SetFocus(g_activeOverlay);
+        return 0;
+    }
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        return TRUE;
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void ShowFontList()
+{
+    if (!g_colorbar) return;
+    if (!g_fontWnd) {
+        g_fontWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                    kFontClass, L"", WS_POPUP, 0, 0, 10, 10,
+                                    g_colorbar, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!g_fontWnd) return;
+    }
+    RECT cb; GetWindowRect(g_colorbar, &cb);
+    int x = cb.left + FontX();
+    int y = cb.top + CB_H1 + 32;
+    int h = FontFaceCount() * FL_ROW + 8;
+    MONITORINFO mi{ sizeof(mi) };
+    HMONITOR hm = MonitorFromPoint(POINT{ x, y }, MONITOR_DEFAULTTONEAREST);
+    if (GetMonitorInfoW(hm, &mi) && y + h > mi.rcWork.bottom)
+        y = cb.top + CB_H1 + 2 - h - 2;   // 放不下就翻到按钮上方
+    SetWindowPos(g_fontWnd, HWND_TOPMOST, x, y, FL_W, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_fontWnd, nullptr, FALSE);
+}
+
+// 色板悬停命中：给每个格子配提示文案
+static bool CbarCellAt(int x, int y, RECT& r, wchar_t* txt, size_t cap)
+{
+    int cy1 = CB_H1 / 2;
+    if (g_tool != T_TEXT) {
+        for (int j = 0; j < 5; ++j) {
+            if (x >= WidthX(j) && x < WidthX(j) + CB_SW && y >= 4 && y < CB_H1 - 4) {
+                r = RECT{ WidthX(j), 4, WidthX(j) + CB_SW, CB_H1 - 4 };
+                if (g_tool == T_MOSAIC) swprintf_s(txt, cap, L"模糊程度 %dpx", kWidths[j] + 5);
+                else                    swprintf_s(txt, cap, L"线宽 %dpx", kWidths[j]);
+                return true;
+            }
+        }
+    }
+    for (int i = 0; i < 6; ++i) {
+        if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+            r = RECT{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
+            swprintf_s(txt, cap, L"推荐色 #%02X%02X%02X",
+                       GetRValue(kPalette[i]), GetGValue(kPalette[i]), GetBValue(kPalette[i]));
+            return true;
+        }
+    }
+    if (x >= SwatchX(6) && x < SwatchX(6) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+        r = RECT{ SwatchX(6), cy1 - CB_SW / 2, SwatchX(6) + CB_SW, cy1 + CB_SW / 2 };
+        wcscpy_s(txt, cap, L"自定义颜色…");
+        return true;
+    }
+    if (g_tool == T_TEXT) {
+        if (x >= BgNoneX() && x < BgNoneX() + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+            r = RECT{ BgNoneX(), cy1 - CB_SW / 2, BgNoneX() + CB_SW, cy1 + CB_SW / 2 };
+            wcscpy_s(txt, cap, L"透明背景");
+            return true;
+        }
+        if (x >= BgColorX() && x < BgColorX() + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+            r = RECT{ BgColorX(), cy1 - CB_SW / 2, BgColorX() + CB_SW, cy1 + CB_SW / 2 };
+            wcscpy_s(txt, cap, L"文字底色…");
+            return true;
+        }
+        int y2 = CB_H1 + 2;
+        if (x >= FontX() && x < FontX() + FONT_W && y >= y2 && y < y2 + 30) {
+            r = RECT{ FontX(), y2, FontX() + FONT_W, y2 + 30 };
+            wcscpy_s(txt, cap, L"选择字体");
+            return true;
+        }
+        int sx = SpinX();
+        if (y >= y2 + 1 && y < y2 + 29) {
+            if (x >= sx && x < sx + SPIN_EDIT) {
+                r = RECT{ sx, y2 + 1, sx + SPIN_EDIT, y2 + 29 };
+                wcscpy_s(txt, cap, L"字号（8–120）");
+                return true;
+            }
+            if (x >= sx + SPIN_EDIT && x < sx + SPIN_EDIT + SPIN_BTNW) {
+                bool up = y < y2 + 15;
+                r = RECT{ sx + SPIN_EDIT, up ? y2 + 1 : y2 + 15,
+                          sx + SPIN_EDIT + SPIN_BTNW, up ? y2 + 15 : y2 + 29 };
+                wcscpy_s(txt, cap, up ? L"增大字号" : L"减小字号");
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -1096,13 +1399,14 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-
-        if (PickerVisible()) HidePicker();
+        KillTimer(hwnd, TIP_TIMER);
+        HideTip();
 
         int cy1 = CB_H1 / 2;
         if (g_tool != T_TEXT) {
             for (int j = 0; j < 5; ++j) {
                 if (x >= WidthX(j) && x < WidthX(j) + CB_SW && y >= 4 && y < CB_H1 - 4) {
+                    HidePicker(); HideFontList();
                     g_width = kWidths[j];
                     LogF("width -> %d", g_width);
                     InvalidateRect(hwnd, nullptr, FALSE);
@@ -1113,6 +1417,7 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         for (int i = 0; i < 6; ++i) {
             if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW &&
                 y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+                HidePicker(); HideFontList();
                 g_color = kPalette[i];
                 LogF("color -> %06X", (unsigned)g_color);
                 if (g_edit) { InvalidateRect(g_edit, nullptr, TRUE); SetFocus(g_edit); }
@@ -1122,11 +1427,20 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (x >= SwatchX(6) && x < SwatchX(6) + CB_SW &&
             y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
-            ShowPicker(0);          // 自定义颜色
+            HideFontList();
+            // 取色器开着时再点：取色器和整条面板一起收起
+            if (PickerVisible() && g_pickTarget == 0) {
+                HidePicker();
+                g_cbarOpen = false;
+                UpdateToolbar();
+            } else {
+                ShowPicker(0);
+            }
             return 0;
         }
         if (g_tool == T_TEXT) {
             if (x >= BgNoneX() && x < BgNoneX() + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+                HidePicker(); HideFontList();
                 g_textBg = CLR_NONE;
                 LogF("text bg -> none");
                 if (g_edit) InvalidateRect(g_edit, nullptr, TRUE);
@@ -1134,43 +1448,79 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 return 0;
             }
             if (x >= BgColorX() && x < BgColorX() + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
-                ShowPicker(1);      // 文字底色
+                HideFontList();
+                if (PickerVisible() && g_pickTarget == 1) {
+                    HidePicker();
+                    g_cbarOpen = false;
+                    UpdateToolbar();
+                } else {
+                    ShowPicker(1);
+                }
                 return 0;
             }
             int y2 = CB_H1 + 2;
-            for (int i = 0; i < FontFaceCount() && i < 4; ++i) {
-                if (x >= FontX(i) && x < FontX(i) + CB_FW && y >= y2 && y < y2 + 30) {
-                    g_fontFace = i;
-                    LogF("font face -> %d", i);
-                    if (g_edit) {
-                        SendMessageW(g_edit, WM_SETFONT, (WPARAM)TextFont(g_editFont, g_fontFace), TRUE);
-                        InvalidateRect(g_edit, nullptr, TRUE);
-                        SetFocus(g_edit);
-                    }
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
+            if (x >= FontX() && x < FontX() + FONT_W && y >= y2 && y < y2 + 30) {
+                HidePicker();
+                if (FontListVisible()) HideFontList();
+                else ShowFontList();
+                return 0;
             }
             int sx = SpinX();
-            if (y >= y2 + 1 && y < y2 + 29) {
-                if (x >= sx && x < sx + SPIN_BTN) {             // −
-                    g_fontH = std::max(8, g_fontH - 2);
-                    LogF("font -> %d", g_fontH);
-                    ApplyFontSize();
-                    return 0;
-                }
-                if (x >= sx + SPIN_BTN + SPIN_EDIT && x < sx + 2 * SPIN_BTN + SPIN_EDIT) {  // +
-                    g_fontH = std::min(120, g_fontH + 2);
-                    LogF("font -> %d", g_fontH);
-                    ApplyFontSize();
-                    return 0;
-                }
+            if (y >= y2 + 1 && y < y2 + 29 && x >= sx + SPIN_EDIT && x < sx + SPIN_EDIT + SPIN_BTNW) {
+                HidePicker(); HideFontList();
+                bool up = y < y2 + 15;
+                g_fontH = up ? std::min(120, g_fontH + 2) : std::max(8, g_fontH - 2);
+                LogF("font -> %d", g_fontH);
+                ApplyFontSize();
+                return 0;
             }
+        }
+        HidePicker(); HideFontList();
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        RECT r{}; wchar_t txt[128];
+        if (CbarCellAt(x, y, r, txt, 128)) {
+            if (!EqualRect(&r, &g_cbHoverRect)) {
+                g_cbHoverRect = r;
+                KillTimer(hwnd, TIP_TIMER);
+                HideTip();
+                SetTimer(hwnd, TIP_TIMER, 420, nullptr);
+            }
+        } else if (!IsRectEmpty(&g_cbHoverRect)) {
+            g_cbHoverRect = {};
+            KillTimer(hwnd, TIP_TIMER);
+            HideTip();
+        }
+        if (!g_cbTracking) {
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+            g_cbTracking = true;
         }
         return 0;
     }
+    case WM_MOUSELEAVE:
+        g_cbTracking = false;
+        g_cbHoverRect = {};
+        KillTimer(hwnd, TIP_TIMER);
+        HideTip();
+        return 0;
+    case WM_TIMER:
+        if (wp == TIP_TIMER) {
+            KillTimer(hwnd, TIP_TIMER);
+            POINT pt; GetCursorPos(&pt);
+            RECT wr; GetWindowRect(hwnd, &wr);
+            RECT r{}; wchar_t txt[128];
+            if (CbarCellAt(pt.x - wr.left, pt.y - wr.top, r, txt, 128)) {
+                OffsetRect(&r, wr.left, wr.top);
+                ShowTipAt(txt, r, true);
+            }
+        }
+        return 0;
     case WM_LBUTTONUP:
-        if (g_activeOverlay && IsWindow(g_activeOverlay)) SetFocus(g_activeOverlay);
+        if (g_edit) SetFocus(g_edit);
+        else if (g_activeOverlay && IsWindow(g_activeOverlay)) SetFocus(g_activeOverlay);
         return 0;
     case WM_SETCURSOR:
         SetCursor(LoadCursorW(nullptr, IDC_ARROW));
@@ -1334,14 +1684,25 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
 // ---------------- 命中测试 ----------------
 static int HitHandle(RECT r, POINT p)
 {
-    const int t = 6;
-    int cx[8] = { r.left, (r.left + r.right) / 2, r.right, r.right,
-                  r.right, (r.left + r.right) / 2, r.left, r.left };
-    int cy[8] = { r.top, r.top, r.top, (r.top + r.bottom) / 2,
-                  r.bottom, r.bottom, r.bottom, (r.top + r.bottom) / 2 };
-    for (int i = 0; i < 8; ++i) {
-        if (abs(p.x - cx[i]) <= t && abs(p.y - cy[i]) <= t) return i;
-    }
+    // 整条边框都可抓：外侧 8px、内侧最多 4px；四角优先。
+    // 小选区内侧容差按尺寸收缩，避免四角/对边互相吞并。
+    const int kOut = 8;
+    int w = r.right - r.left, h = r.bottom - r.top;
+    int inX = std::min(4, w / 4), inY = std::min(4, h / 4);
+    bool nearL = p.x >= r.left - kOut   && p.x <= r.left + inX;
+    bool nearR = p.x >= r.right - inX   && p.x <= r.right + kOut;
+    bool nearT = p.y >= r.top - kOut    && p.y <= r.top + inY;
+    bool nearB = p.y >= r.bottom - inY  && p.y <= r.bottom + kOut;
+    bool bandY = p.y >= r.top - kOut && p.y <= r.bottom + kOut;
+    bool bandX = p.x >= r.left - kOut && p.x <= r.right + kOut;
+    if (nearL && nearT) return 0;
+    if (nearR && nearT) return 2;
+    if (nearR && nearB) return 4;
+    if (nearL && nearB) return 6;
+    if (nearT && bandX) return 1;
+    if (nearR && bandY) return 3;
+    if (nearB && bandX) return 5;
+    if (nearL && bandY) return 7;
     return -1;
 }
 
@@ -1622,11 +1983,25 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND:
         return 1;
 
-    case WM_SETCURSOR:
+    case WM_SETCURSOR: {
+        static const wchar_t* kResizeCur[8] = {
+            IDC_SIZENWSE, IDC_SIZENS, IDC_SIZENESW, IDC_SIZEWE,
+            IDC_SIZENWSE, IDC_SIZENS, IDC_SIZENESW, IDC_SIZEWE
+        };
         if (g_eyedrop) SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+        else if (g_dragMode == 3 && g_dragHandle >= 0) SetCursor(LoadCursorW(nullptr, kResizeCur[g_dragHandle]));
+        else if (g_dragMode == 2 || g_dragMode == 6) SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
         else if (g_tool == T_MOVE && g_hasSel) SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+        else if (g_hasSel && !g_edit) {
+            POINT pt; GetCursorPos(&pt);
+            int h = HitHandle(g_sel, pt);
+            if (h >= 0) SetCursor(LoadCursorW(nullptr, kResizeCur[h]));
+            else if (g_tool == T_NONE && PtInRect(&g_sel, pt)) SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+            else SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+        }
         else SetCursor(LoadCursorW(nullptr, IDC_CROSS));
         return TRUE;
+    }
 
     case WM_LBUTTONDOWN: {
 
@@ -1654,6 +2029,10 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (PickerVisible()) {
             HidePicker();            // 点回覆盖层：先收起取色面板
+            return 0;
+        }
+        if (FontListVisible()) {
+            HideFontList();
             return 0;
         }
 
@@ -1684,7 +2063,13 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 HideToolbar();
             }
         } else if (g_tool != T_NONE) {
-            if (PtInRect(&g_sel, p)) {
+            int h = HitHandle(g_sel, p);
+            if (h >= 0 && !(GetKeyState(VK_CONTROL) & 0x8000)) {
+                // 工具激活时，边框 / 四角拖拽仍然是调整选区
+                g_dragMode = 3;
+                g_dragHandle = h;
+                HideToolbar();
+            } else if (PtInRect(&g_sel, p)) {
                 // Ctrl + 左键：选中并拖动单个已有标注（再点一次切换到下层的对象）
                 if (GetKeyState(VK_CONTROL) & 0x8000) {
                     int pick = -1;
@@ -1911,6 +2296,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         if (wp == VK_ESCAPE) {
             if (PickerVisible()) { HidePicker(); return 0; }
+            if (FontListVisible()) { HideFontList(); return 0; }
             if (g_tool != T_NONE) { SetTool(T_NONE); UpdateToolbar(); return 0; }
             PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"cancel by Esc");
             return 0;
@@ -2216,8 +2602,7 @@ static void PaintToolbar(HWND hwnd, HDC hdc)
 // ---------------- 悬浮提示 ----------------
 static const wchar_t* kTipClass = L"SSTipWnd";
 static HWND g_tipWnd = nullptr;
-static int  g_tipBtn = -1;
-static const UINT TIP_TIMER = 11;
+static wchar_t g_tipText[128] = L"";
 
 static const wchar_t* kTipText[TB_COUNT] = {
     L"矩形",            L"椭圆",          L"箭头",          L"直线",
@@ -2245,13 +2630,13 @@ static void PaintTip(HWND hwnd, HDC hdc)
     DeleteObject(bg);
     DeleteObject(pen);
 
-    if (g_tipBtn < 0 || g_tipBtn >= TB_COUNT) return;
+    if (!g_tipText[0]) return;
 
     HFONT f = g_fontTip ? g_fontTip : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     HGDIOBJ of = SelectObject(hdc, f);
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(232, 233, 236));
-    DrawTextW(hdc, kTipText[g_tipBtn], -1, &rc,
+    DrawTextW(hdc, g_tipText, -1, &rc,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(hdc, of);
 }
@@ -2271,48 +2656,54 @@ static LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void HideTip()
 {
-    g_tipBtn = -1;
+    g_tipText[0] = 0;
     if (g_tipWnd && IsWindow(g_tipWnd)) ShowWindow(g_tipWnd, SW_HIDE);
 }
 
-static void ShowTip(int btn)
+static void ShowTipAt(const wchar_t* text, RECT anchor, bool below)
 {
-    if (btn < 0 || btn >= TB_COUNT || !g_toolbar) return;
-
+    if (!text || !text[0]) return;
     if (!g_tipWnd) {
         g_tipWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                                    kTipClass, L"", WS_POPUP, 0, 0, 10, 10,
                                    g_toolbar, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!g_tipWnd) return;
     }
-    g_tipBtn = btn;
+    wcsncpy_s(g_tipText, text, _TRUNCATE);
 
     HDC dc = GetDC(nullptr);
     HFONT f = g_fontTip ? g_fontTip : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     HGDIOBJ of = SelectObject(dc, f);
     SIZE sz{};
-    GetTextExtentPoint32W(dc, kTipText[btn], (int)wcslen(kTipText[btn]), &sz);
+    GetTextExtentPoint32W(dc, g_tipText, (int)wcslen(g_tipText), &sz);
     SelectObject(dc, of);
     ReleaseDC(nullptr, dc);
 
     int w = sz.cx + 18, h = sz.cy + 12;
-
-    RECT tb{};
-    GetWindowRect(g_toolbar, &tb);
-    int cx = tb.left + ButtonX(btn) + TB_BTN / 2;
-    int x  = cx - w / 2;
-    int y  = tb.top - h - 6;
-    if (y < 0) y = tb.bottom + 6;
+    int cx = (anchor.left + anchor.right) / 2;
+    int x = cx - w / 2;
+    int y = below ? anchor.bottom + 6 : anchor.top - h - 6;
 
     MONITORINFO mi{ sizeof(mi) };
-    HMONITOR hm = MonitorFromPoint(POINT{ cx, tb.top }, MONITOR_DEFAULTTONEAREST);
+    HMONITOR hm = MonitorFromPoint(POINT{ cx, (anchor.top + anchor.bottom) / 2 }, MONITOR_DEFAULTTONEAREST);
     if (GetMonitorInfoW(hm, &mi)) {
+        if (below && y + h > mi.rcWork.bottom) y = anchor.top - h - 6;
+        if (!below && y < mi.rcWork.top) y = anchor.bottom + 6;
         if (x < mi.rcWork.left) x = mi.rcWork.left;
         if (x + w > mi.rcWork.right) x = mi.rcWork.right - w;
     }
-
     SetWindowPos(g_tipWnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_tipWnd, nullptr, FALSE);
+}
+
+static void ShowTip(int btn)
+{
+    if (btn < 0 || btn >= TB_COUNT || !g_toolbar) return;
+    RECT tb{};
+    GetWindowRect(g_toolbar, &tb);
+    RECT r{ tb.left + ButtonX(btn), tb.top + TB_PAD,
+            tb.left + ButtonX(btn) + TB_BTN, tb.top + TB_PAD + TB_BTN };
+    ShowTipAt(kTipText[btn], r, false);
 }
 
 static void ToolbarAction(int i)
@@ -2413,6 +2804,7 @@ static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         KillTimer(hwnd, TIP_TIMER);
         HideTip();
+        HideFontList();
         if (g_edit) CommitText();      // 换工具 / 保存 / 复制前先把文字落下去
         ToolbarAction(ButtonAt(x, y));
         return 0;
@@ -2477,6 +2869,13 @@ static void EnsureClasses()
     pk.lpszClassName = kPickClass;
     RegisterClassExW(&pk);
 
+    WNDCLASSEXW fl{ sizeof(fl) };
+    fl.lpfnWndProc   = FontProc;
+    fl.hInstance     = inst;
+    fl.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
+    fl.lpszClassName = kFontClass;
+    RegisterClassExW(&fl);
+
     g_fontLabel = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                               DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
@@ -2500,7 +2899,7 @@ void SetTool(ToolType t)
     // 点同一个工具：展开 / 收起下方的颜色面板；切换工具：重新展开
     if (t == g_tool && t != T_NONE && t != T_MOVE) g_cbarOpen = !g_cbarOpen;
     else g_cbarOpen = (t != T_MOVE);
-    if (t != g_tool) HidePicker();
+    if (t != g_tool) { HidePicker(); HideFontList(); }
     g_tool = t;
     if (g_toolbar) InvalidateRect(g_toolbar, nullptr, FALSE);
     if (g_hasSel) UpdateToolbar();
@@ -2513,6 +2912,7 @@ void HideToolbar()
     if (g_colorbar && IsWindow(g_colorbar)) ShowWindow(g_colorbar, SW_HIDE);
     if (g_toolbar && IsWindow(g_toolbar)) KillTimer(g_toolbar, TIP_TIMER);
     HideTip();
+    HideFontList();
     g_hoverBtn = -1;
 }
 
@@ -2523,6 +2923,7 @@ void UpdateToolbar()
         return;
     }
 
+    HideFontList();
     EnsureClasses();
     if (!g_toolbar) {
         g_toolbar = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -2577,7 +2978,7 @@ void UpdateToolbar()
             if (g_tool == T_TEXT) {
                 if (!g_editSize) {
                     g_editSize = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_NUMBER | ES_CENTER,
-                                                 SpinX() + SPIN_BTN + 1, ch - 28, SPIN_EDIT - 2, 26,
+                                                 SpinX() + 1, CB_H1 + 4, SPIN_EDIT - 2, 24,
                                                  g_colorbar, nullptr, GetModuleHandleW(nullptr), nullptr);
                     if (g_editSize)
                         SendMessageW(g_editSize, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
@@ -2588,7 +2989,7 @@ void UpdateToolbar()
                     g_sizeGuard = true;
                     SetWindowTextW(g_editSize, buf);
                     g_sizeGuard = false;
-                    SetWindowPos(g_editSize, HWND_TOP, SpinX() + SPIN_BTN + 1, ch - 28, SPIN_EDIT - 2, 26,
+                    SetWindowPos(g_editSize, HWND_TOP, SpinX() + 1, CB_H1 + 4, SPIN_EDIT - 2, 24,
                                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 }
             } else if (g_editSize && IsWindow(g_editSize)) {

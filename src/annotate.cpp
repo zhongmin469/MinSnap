@@ -9,7 +9,7 @@ ToolType g_tool = T_NONE;
 Shape g_pending;
 bool g_pendingActive = false;
 COLORREF g_color = RGB(255, 82, 82);
-int g_width = 2;
+int g_width = 3;
 int g_fontH = 22;
 COLORREF g_customColor = RGB(255, 82, 82);
 COLORREF g_textBg = CLR_NONE;
