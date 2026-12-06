@@ -1,4 +1,4 @@
-﻿// 入口：托盘、全局热键、消息循环
+// 入口：托盘、全局热键、消息循环
 #include "app.h"
 #include <shellapi.h>
 #include <psapi.h>
@@ -289,10 +289,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
         SetProcessDPIAware();
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    EnsureGdiPlus();
 
     LogF("=== S5 start mode=%s ===", g_selftest ? "selftest" : "interactive");
     LoadSettings();
     LogF("autostart: %s", IsAutoStartEnabled() ? "on" : "off");
+
+    // 元素级命中（任务栏图标、聊天窗口里的每一块）依赖 UIA 工作线程。
+    // 在启动时就把它拉起来并预热，第一次截图不用再等 100ms。
+    UiaStart();
 
     WNDCLASSEXW wc{ sizeof(wc) };
     g_iconLarge = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,

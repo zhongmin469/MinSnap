@@ -1,7 +1,17 @@
 ﻿// 标注：图元模型与绘制
+// 几何图元（矩形/椭圆/线/箭头/画笔）走 GDI+ 抗锯齿绘制，斜线与圆弧不再有锯齿；
+// 文字与马赛克仍用 GDI（文字用 ClearType，马赛克是整块像素搬运）。
 #include "app.h"
 #include <algorithm>
 #include <cmath>
+
+using std::min;
+using std::max;
+
+#include <objidl.h>   // WIN32_LEAN_AND_MEAN 下 GDI+ 需要 IStream/IUnknown
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
+using Gdiplus::REAL;
 
 std::vector<Shape> g_shapes;
 std::vector<Shape> g_redo;
@@ -15,9 +25,54 @@ COLORREF g_customColor = RGB(255, 82, 82);
 COLORREF g_textBg = CLR_NONE;
 int g_fontFace = 0;
 int g_mosaicStyle = 0;
+int g_arrowStyle = 0;
 
 static inline POINT ToLocal(POINT v, POINT o) { return POINT{ v.x - o.x, v.y - o.y }; }
 
+// ---------------- GDI+ 小工具 ----------------
+// 覆盖层（工具栏/面板）也用 GDI+ 画，所以启动时统一初始化一次，
+// 这里保留懒初始化作为兜底。
+bool EnsureGdiPlus()
+{
+    static bool tried = false;
+    static ULONG_PTR token = 0;
+    if (!tried) {
+        tried = true;
+        Gdiplus::GdiplusStartupInput in;
+        if (Gdiplus::GdiplusStartup(&token, &in, nullptr) != Gdiplus::Ok) token = 0;
+    }
+    return token != 0;
+}
+
+namespace aa {
+
+using namespace Gdiplus;
+
+inline Color C(COLORREF c) { return Color(255, GetRValue(c), GetGValue(c), GetBValue(c)); }
+
+// 圆头圆角的抗锯齿画笔。Gdiplus::Pen 的拷贝构造是私有的，
+// 所以用一个派生结构当“工厂返回类型”（C++17 保证返回值直接构造，不拷贝）。
+struct RoundPen : Pen {
+    RoundPen(COLORREF c, int w) : Pen(C(c), (REAL)(w < 1 ? 1 : w))
+    {
+        SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+        SetLineJoin(LineJoinRound);
+    }
+};
+inline RoundPen MakePen(COLORREF c, int w) { return RoundPen(c, w); }
+
+struct Canvas {
+    Graphics g;
+    explicit Canvas(HDC dc) : g(dc)
+    {
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    }
+};
+
+} // namespace aa
+
+// ---------------- 字体 ----------------
 // 文本可用字体（第一个是默认）
 static const wchar_t* kFontFaces[] = {
     L"Microsoft YaHei UI", L"宋体", L"楷体", L"Consolas", L"黑体"
@@ -63,27 +118,81 @@ static RECT Normalize(POINT a, POINT b)
     return r;
 }
 
-static void DrawArrow(HDC hdc, POINT a, POINT b, int width)
+// 当前可用的 GDI+ 裁剪区（本地坐标）；覆盖层把标注裁在选区内
+static RECT g_clipLocal{};
+static bool g_clipValid = false;
+
+// ---------------- 箭头 ----------------
+// 4 种风格：0 实心（鼠标指针那种） 1 细线 V 2 圆点 3 燕尾
+void DrawArrowShape(HDC hdc, POINT a, POINT b, int width, COLORREF col, int style)
 {
-    const double head = 14.0 + width * 2.0;
-    double dx = (double)(b.x - a.x), dy = (double)(b.y - a.y);
+    if (!EnsureGdiPlus()) return;
+
+    double dx = (double)b.x - a.x, dy = (double)b.y - a.y;
     double len = sqrt(dx * dx + dy * dy);
     if (len < 1.0) return;
-
     double ux = dx / len, uy = dy / len;
-    POINT tip{ b.x, b.y };
-    POINT base{ (LONG)(b.x - ux * head), (LONG)(b.y - uy * head) };
-
-    MoveToEx(hdc, a.x, a.y, nullptr);
-    LineTo(hdc, base.x, base.y);
-
     double px = -uy, py = ux;
-    double halfW = head * 0.55;
-    POINT p1{ (LONG)(base.x + px * halfW), (LONG)(base.y + py * halfW) };
-    POINT p2{ (LONG)(base.x - px * halfW), (LONG)(base.y - py * halfW) };
 
-    POINT tri[3]{ tip, p1, p2 };
-    Polygon(hdc, tri, 3);
+    int w = width < 1 ? 1 : width;
+    double head = 12.0 + w * 2.2;                 // 头长随线宽长
+    double maxHead = len * 0.72;                  // 很短的箭头别让头盖住整根杆
+    if (head > maxHead) head = maxHead;
+    if (head < 6.0) head = 6.0;
+
+    double bx = b.x - ux * head, by = b.y - uy * head;   // 头根部
+    double halfW = head * 0.44;
+
+    aa::Canvas cv(hdc);
+    if (g_clipValid) {
+        cv.g.SetClip(Gdiplus::RectF((REAL)g_clipLocal.left, (REAL)g_clipLocal.top,
+                                    (REAL)(g_clipLocal.right - g_clipLocal.left),
+                                    (REAL)(g_clipLocal.bottom - g_clipLocal.top)));
+    }
+    auto pen = aa::MakePen(col, w);
+    Gdiplus::SolidBrush br(aa::C(col));
+
+    switch (style) {
+    case 1: {   // 细线 V：两笔斜线，不收口
+        double L = head * 0.95;
+        cv.g.DrawLine(&pen, (REAL)a.x, (REAL)a.y,
+                      (REAL)(b.x - ux * head * 0.45), (REAL)(b.y - uy * head * 0.45));
+        cv.g.DrawLine(&pen, (REAL)b.x, (REAL)b.y,
+                      (REAL)(b.x - ux * L + px * L * 0.6), (REAL)(b.y - uy * L + py * L * 0.6));
+        cv.g.DrawLine(&pen, (REAL)b.x, (REAL)b.y,
+                      (REAL)(b.x - ux * L - px * L * 0.6), (REAL)(b.y - uy * L - py * L * 0.6));
+        break;
+    }
+    case 2: {   // 圆点：杆 + 端点实心圆
+        double r = max(2.5, w * 1.15 + 1.5);
+        cv.g.DrawLine(&pen, (REAL)a.x, (REAL)a.y,
+                      (REAL)(b.x - ux * r * 0.9), (REAL)(b.y - uy * r * 0.9));
+        cv.g.FillEllipse(&br, (REAL)(b.x - r), (REAL)(b.y - r), (REAL)(r * 2), (REAL)(r * 2));
+        break;
+    }
+    case 3: {   // 燕尾：尾部内凹的实心箭头（像钢笔尖 / 纸飞机）
+        cv.g.DrawLine(&pen, (REAL)a.x, (REAL)a.y,
+                      (REAL)(bx + ux * head * 0.12), (REAL)(by + uy * head * 0.12));
+        Gdiplus::PointF pts[4] = {
+            Gdiplus::PointF((REAL)b.x, (REAL)b.y),
+            Gdiplus::PointF((REAL)(bx + px * halfW * 1.25), (REAL)(by + py * halfW * 1.25)),
+            Gdiplus::PointF((REAL)(bx + ux * head * 0.14),  (REAL)(by + uy * head * 0.14)),
+            Gdiplus::PointF((REAL)(bx - px * halfW * 1.25), (REAL)(by - py * halfW * 1.25))
+        };
+        cv.g.FillPolygon(&br, pts, 4);
+        break;
+    }
+    default: {  // 0 实心三角，最接近鼠标指针
+        cv.g.DrawLine(&pen, (REAL)a.x, (REAL)a.y, (REAL)bx, (REAL)by);
+        Gdiplus::PointF pts[3] = {
+            Gdiplus::PointF((REAL)b.x, (REAL)b.y),
+            Gdiplus::PointF((REAL)(bx + px * halfW), (REAL)(by + py * halfW)),
+            Gdiplus::PointF((REAL)(bx - px * halfW), (REAL)(by - py * halfW))
+        };
+        cv.g.FillPolygon(&br, pts, 3);
+        break;
+    }
+    }
 }
 
 // 盒式模糊（滑动窗口），三次近似高斯；px 为 BGRA
@@ -130,41 +239,45 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
 {
     if (s.type == T_NONE) return;
 
-    HPEN pen = CreatePen(PS_SOLID, s.width, s.color);
-    HGDIOBJ oldPen = SelectObject(hdc, pen);
-    HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    SetBkMode(hdc, TRANSPARENT);
-
     POINT a = ToLocal(s.a, origin);
     POINT b = ToLocal(s.b, origin);
 
     switch (s.type) {
     case T_RECT:
-        Rectangle(hdc, a.x, a.y, b.x, b.y);
-        break;
-
     case T_ELLIPSE:
-        Ellipse(hdc, a.x, a.y, b.x, b.y);
-        break;
-
     case T_LINE:
-        MoveToEx(hdc, a.x, a.y, nullptr);
-        LineTo(hdc, b.x, b.y);
-        break;
+    case T_PEN: {
+        if (s.type == T_PEN && s.pts.size() < 2) break;
+        if (!EnsureGdiPlus()) break;
 
-    case T_ARROW: {
-        SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        DrawArrow(hdc, a, b, s.width);
+        aa::Canvas cv(hdc);
+        if (g_clipValid) {
+            cv.g.SetClip(Gdiplus::RectF((REAL)g_clipLocal.left, (REAL)g_clipLocal.top,
+                                        (REAL)(g_clipLocal.right - g_clipLocal.left),
+                                        (REAL)(g_clipLocal.bottom - g_clipLocal.top)));
+        }
+        auto pen = aa::MakePen(s.color, s.width);
+
+        if (s.type == T_RECT) {
+            cv.g.DrawRectangle(&pen, (REAL)a.x, (REAL)a.y, (REAL)(b.x - a.x), (REAL)(b.y - a.y));
+        } else if (s.type == T_ELLIPSE) {
+            cv.g.DrawEllipse(&pen, (REAL)a.x, (REAL)a.y, (REAL)(b.x - a.x), (REAL)(b.y - a.y));
+        } else if (s.type == T_LINE) {
+            cv.g.DrawLine(&pen, (REAL)a.x, (REAL)a.y, (REAL)b.x, (REAL)b.y);
+        } else {
+            std::vector<Gdiplus::PointF> pts;
+            pts.reserve(s.pts.size());
+            for (auto& p : s.pts) {
+                POINT q = ToLocal(p, origin);
+                pts.push_back(Gdiplus::PointF((REAL)q.x, (REAL)q.y));
+            }
+            cv.g.DrawLines(&pen, pts.data(), (INT)pts.size());
+        }
         break;
     }
 
-    case T_PEN:
-        if (s.pts.size() >= 2) {
-            std::vector<POINT> local;
-            local.reserve(s.pts.size());
-            for (auto& p : s.pts) local.push_back(ToLocal(p, origin));
-            Polyline(hdc, local.data(), (int)local.size());
-        }
+    case T_ARROW:
+        DrawArrowShape(hdc, a, b, s.width, s.color, s.arrow);
         break;
 
     case T_MOSAIC: {
@@ -242,6 +355,7 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
                 DeleteObject(bgb);
             }
 
+            SetBkMode(hdc, TRANSPARENT);
             HGDIOBJ oldFont = SelectObject(hdc, TextFont(s.fontH, s.fontFace));
             SetTextColor(hdc, s.color);
             // DT_EDITCONTROL 与多行 EDIT 的折行、行高一致，预览即最终效果
@@ -255,16 +369,17 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
     default:
         break;
     }
-
-    SelectObject(hdc, oldBrush);
-    SelectObject(hdc, oldPen);
-    DeleteObject(pen);
 }
 
-void DrawShapes(HDC hdc, POINT origin)
+void DrawShapes(HDC hdc, POINT origin, const RECT* clipLocal)
 {
+    g_clipValid = (clipLocal != nullptr);
+    if (clipLocal) g_clipLocal = *clipLocal;
+
     for (auto& s : g_shapes) DrawShape(hdc, s, origin);
     if (g_pendingActive) DrawShape(hdc, g_pending, origin);
+
+    g_clipValid = false;
 }
 
 void UndoShape()

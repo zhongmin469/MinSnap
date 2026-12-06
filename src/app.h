@@ -21,6 +21,8 @@
 #define CLR_NONE 0xFFFFFFFFL
 #endif
 
+bool EnsureGdiPlus();   // GDI+ 进程级初始化（抗锯齿绘制 / 工具栏图标共用）
+
 // ---------------- 消息 ----------------
 #define MWM_CLOSE_OVERLAY (WM_APP + 20)
 
@@ -69,6 +71,7 @@ struct Shape {
     int          fontFace = 0;  // 字体下标
     COLORREF     bg = CLR_NONE; // 文本底色，CLR_NONE = 透明
     int          style = 0;     // 马赛克风格：0 传统 1 高斯模糊 2 粗颗粒 3 噪点磨砂
+    int          arrow = 0;     // 箭头风格：0 实心 1 细线V 2 圆点 3 燕尾
 };
 
 // ---------------- 全局状态 ----------------
@@ -96,6 +99,21 @@ extern COLORREF     g_customColor;      // 自定义颜色（取色器里最近�
 extern COLORREF     g_textBg;           // 文本底色，CLR_NONE = 透明
 extern int          g_fontFace;         // 当前字体下标
 extern int          g_mosaicStyle;      // 马赛克风格下标
+extern int          g_arrowStyle;       // 箭头风格下标
+
+// ---------------- UIA 元素级命中 ----------------
+// 任务栏图标、聊天窗口的每个分区这类“窗口内部自己画出来的块”，
+// HWND 体系里根本不存在，只有 UI Automation 能给出矩形。
+struct UiaItem {
+    RECT    r;
+    wchar_t kind[12];       // 中文类型短标签：按钮 / 文本 / 面板…（可空）
+    wchar_t name[44];       // 元素名（可空）
+};
+
+void UiaStart();                                  // 起工作线程（幂等）
+void UiaStop();                                   // 停线程
+void UiaSetTarget(HWND h);                        // 告知当前悬停的顶层窗口
+int  UiaGet(POINT pt, UiaItem* out, int maxN);    // 取该点附近缓存的元素链（根 → 最细）
 
 // ---------------- 设置 ----------------
 enum AfterAction {
@@ -153,7 +171,9 @@ int  MonitorIndexAt(POINT v);
 
 // ---------------- 标注 ----------------
 void DrawShape(HDC hdc, const Shape& s, POINT origin);
-void DrawShapes(HDC hdc, POINT origin);
+void DrawShapes(HDC hdc, POINT origin, const RECT* clipLocal = nullptr);
+// 箭头单独暴露：面板里的 4 个风格预览格复用同一套画法
+void DrawArrowShape(HDC hdc, POINT a, POINT b, int width, COLORREF col, int style);
 void UndoShape();
 void RedoShape();
 HFONT TextFont(int px, int face = 0);   // 按字号/字体取或建字体（带缓存）
