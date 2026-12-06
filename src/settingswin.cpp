@@ -12,17 +12,23 @@
 
 static const wchar_t* kCls = L"SSSettingsWnd";
 
-// ---------------- 配色 ----------------
-#define COL_BG       RGB(30, 31, 35)
-#define COL_PANEL    RGB(38, 40, 45)
-#define COL_PANEL_H  RGB(50, 53, 60)
-#define COL_BORDER   RGB(52, 55, 61)
-#define COL_TEXT     RGB(232, 233, 236)
-#define COL_SUB      RGB(154, 160, 170)
-#define COL_ACCENT   RGB(47, 111, 237)
-#define COL_ACC_DARK RGB(40, 62, 110)
-#define COL_FIELD    RGB(22, 23, 26)
-#define COL_ERR      RGB(240, 96, 96)
+// ---------------- 配色（跟随界面主题，S11.1） ----------------
+struct SwTheme {
+    COLORREF bg, panel, panelH, border, text, sub, accent, accDark, field, err,
+             track, knob, cardText, saveHover, btnText;
+};
+static const SwTheme kSwDark = {
+    RGB(30, 31, 35),  RGB(38, 40, 45),   RGB(50, 53, 60),  RGB(52, 55, 61),
+    RGB(232, 233, 236), RGB(154, 160, 170), RGB(47, 111, 237), RGB(40, 62, 110),
+    RGB(22, 23, 26),  RGB(240, 96, 96),  RGB(70, 74, 82),  RGB(245, 246, 248),
+    RGB(196, 200, 208), RGB(70, 132, 250), RGB(255, 255, 255)
+};
+static const SwTheme kSwLight = {
+    RGB(247, 248, 250), RGB(255, 255, 255), RGB(240, 242, 246), RGB(213, 216, 222),
+    RGB(32, 35, 42),  RGB(118, 124, 134), RGB(47, 111, 237), RGB(226, 235, 253),
+    RGB(255, 255, 255), RGB(214, 58, 58), RGB(221, 225, 231), RGB(255, 255, 255),
+    RGB(92, 98, 108),  RGB(70, 132, 250), RGB(255, 255, 255)
+};
 
 enum {
     ID_HOT_SHOT = 100, ID_HOT_PIN,
@@ -52,13 +58,31 @@ static Draft     d;
 static Layout    L;
 static HWND      g_sw = nullptr, g_edDir = nullptr, g_edName = nullptr;
 static HFONT     g_fTitle = nullptr, g_fUi = nullptr, g_fSmall = nullptr, g_fHint = nullptr;
-static HBRUSH    g_brField = nullptr, g_brBg = nullptr, g_brPanel = nullptr, g_brAccent = nullptr;
+static HBRUSH    g_brField = nullptr;
 static WNDPROC   g_oldEditProc = nullptr;
 static float     g_S = 1.0f;
 static int       g_hover = 0;
 static int       g_hotRec = 0;            // 0 无 / 1 截图键 / 2 贴图键
 static bool      g_dragAlpha = false;
 static std::wstring g_err;
+
+static const SwTheme& T() { return (d.theme == 1) ? kSwLight : kSwDark; }
+
+#define COL_BG       (T().bg)
+#define COL_PANEL    (T().panel)
+#define COL_PANEL_H  (T().panelH)
+#define COL_BORDER   (T().border)
+#define COL_TEXT     (T().text)
+#define COL_SUB      (T().sub)
+#define COL_ACCENT   (T().accent)
+#define COL_ACC_DARK (T().accDark)
+#define COL_FIELD    (T().field)
+#define COL_ERR      (T().err)
+#define COL_TRACK    (T().track)
+#define COL_KNOB     (T().knob)
+#define COL_CARD     (T().cardText)
+#define COL_SAVEHOV  (T().saveHover)
+#define COL_BTNTEXT  (T().btnText)
 
 static int P(int v) { return (int)(v * g_S + 0.5f); }
 
@@ -243,7 +267,7 @@ static void Paint(HDC dc, int W, int H)
         COLORREF fill = sel ? COL_ACC_DARK : (g_hover == ID_ACT0 + i ? COL_PANEL_H : COL_PANEL);
         RoundBox(dc, L.act[i], P(8), fill, sel ? COL_ACCENT : COL_BORDER, sel ? P(2) : 1);
         RECT tr = L.act[i];
-        Text(dc, cards[i], tr, sel ? COL_TEXT : RGB(196, 200, 208), g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        Text(dc, cards[i], tr, sel ? COL_TEXT : COL_CARD, g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
     // ---- 保存 ----
@@ -279,12 +303,12 @@ static void Paint(HDC dc, int W, int H)
     {
         int cy = (L.slider.top + L.slider.bottom) / 2;
         RECT base{ TrackLeft(), cy - P(2), TrackRight(), cy + P(2) };
-        FillRGB(dc, base, RGB(70, 74, 82));
+        FillRGB(dc, base, COL_TRACK);
         int kx = AlphaToX(d.alpha);
         RECT fill{ TrackLeft(), cy - P(2), kx, cy + P(2) };
         FillRGB(dc, fill, COL_ACCENT);
 
-        HBRUSH br = CreateSolidBrush(RGB(245, 246, 248));
+        HBRUSH br = CreateSolidBrush(COL_KNOB);
         HPEN   pn = CreatePen(PS_SOLID, P(2), COL_ACCENT);
         HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pn);
         Ellipse(dc, kx - P(7), cy - P(7), kx + P(7), cy + P(7));
@@ -333,10 +357,10 @@ static void Paint(HDC dc, int W, int H)
     RoundBox(dc, L.btnCancel, P(6), g_hover == ID_BTN_CANCEL ? COL_PANEL_H : COL_PANEL, COL_BORDER);
     Text(dc, L"取消", L.btnCancel, COL_TEXT, g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    RoundBox(dc, L.btnSave, P(6), g_hover == ID_BTN_SAVE ? RGB(70, 132, 250) : COL_ACCENT, COL_ACCENT);
+    RoundBox(dc, L.btnSave, P(6), g_hover == ID_BTN_SAVE ? COL_SAVEHOV : COL_ACCENT, COL_ACCENT);
     {
         HFONT f = g_fUi;
-        Text(dc, L"保存", L.btnSave, RGB(255, 255, 255), f, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        Text(dc, L"保存", L.btnSave, COL_BTNTEXT, f, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
@@ -472,7 +496,8 @@ static void ResetDraft()
     g_hotRec = 0;
     if (g_edDir)  SetWindowTextW(g_edDir, d.dir.c_str());
     if (g_edName) SetWindowTextW(g_edName, d.name.c_str());
-    InvalidateRect(g_sw, nullptr, FALSE);
+    if (g_sw) RedrawWindow(g_sw, nullptr, nullptr,
+                           RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     LogF("settings: draft reset to defaults");
 }
 
@@ -601,6 +626,25 @@ static void BuildFonts()
     g_fHint  = mk(11, FW_NORMAL);
 }
 
+// EDIT 子窗的底色画刷：主题变了就地重建，避免残留上一套配色
+static HBRUSH FieldBrush()
+{
+    static COLORREF cached = 0;
+    static bool hasCache = false;
+    if (!g_brField || !hasCache || cached != COL_FIELD) {
+        if (g_brField) DeleteObject(g_brField);
+        g_brField = CreateSolidBrush(COL_FIELD);
+        cached = COL_FIELD;
+        hasCache = true;
+    }
+    return g_brField;
+}
+
+static void RepaintAll(HWND hwnd)
+{
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
 static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -636,8 +680,7 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = (HDC)wp;
         SetTextColor(dc, COL_TEXT);
         SetBkColor(dc, COL_FIELD);
-        if (!g_brField) g_brField = CreateSolidBrush(COL_FIELD);
-        return (LRESULT)g_brField;
+        return (LRESULT)FieldBrush();
     }
 
     case WM_COMMAND:
@@ -730,12 +773,9 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case ID_THEME_DARK:
-            d.theme = 0;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
         case ID_THEME_LIGHT:
-            d.theme = 1;
-            InvalidateRect(hwnd, nullptr, FALSE);
+            d.theme = (id == ID_THEME_LIGHT) ? 1 : 0;
+            RepaintAll(hwnd);     // 本窗口立即预览，保存后才影响截图界面
             return 0;
         default:
             return 0;
@@ -811,10 +851,6 @@ void OpenSettings()
         clsReady = true;
     }
 
-    if (!g_brBg)    g_brBg    = CreateSolidBrush(COL_BG);
-    if (!g_brPanel) g_brPanel = CreateSolidBrush(COL_PANEL);
-    if (!g_brAccent)g_brAccent= CreateSolidBrush(COL_ACCENT);
-    if (!g_brField) g_brField = CreateSolidBrush(COL_FIELD);
 
     POINT pt;
     GetCursorPos(&pt);
