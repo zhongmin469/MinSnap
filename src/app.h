@@ -56,7 +56,8 @@ enum ToolType {
     T_PEN,
     T_TEXT,
     T_MOSAIC,
-    T_MOVE            // 移动选区（连同标注）
+    T_STEP,            // 步骤序号（红底圆标，单击落一枚，编号自动重排）
+    T_MOVE             // 移动选区（连同标注）
 };
 
 struct Shape {
@@ -70,9 +71,13 @@ struct Shape {
     int          fontH = 22;    // 文本字号（像素），a/b 即文本框左上/右下
     int          fontFace = 0;  // 字体下标
     COLORREF     bg = CLR_NONE; // 文本底色，CLR_NONE = 透明
-    int          style = 0;     // 马赛克风格：0 传统 1 高斯模糊 2 粗颗粒 3 噪点磨砂
+    int          style = 0;     // 马赛克风格：0 普通 1 加强高斯 2 毛玻璃；步骤序号时存序号
     int          arrow = 0;     // 箭头风格：0 实心 1 细线V 2 圆点 3 燕尾
 };
+
+// 步骤序号圆标：直径随线宽档联动（w1→20, w3→24, w5→28, w9→36）
+inline constexpr int StepDiameter(int w) { return 18 + w * 2; }
+inline constexpr COLORREF STEP_RED = RGB(214, 48, 49);   // 红底
 
 // ---------------- 全局状态 ----------------
 extern std::vector<MonitorGrab> g_mons;
@@ -178,6 +183,7 @@ void DrawShapes(HDC hdc, POINT origin, const RECT* clipLocal = nullptr);
 void DrawArrowShape(HDC hdc, POINT a, POINT b, int width, COLORREF col, int style);
 void UndoShape();
 void RedoShape();
+void RenumberSteps();   // 步骤序号按图层顺序从 1 连续重排（删除/撤销后不留空号）
 HFONT TextFont(int px, int face = 0);   // 按字号/字体取或建字体（带缓存）
 const wchar_t* FontFaceName(int face); // 字体下标 -> 字体名
 int  FontFaceCount();

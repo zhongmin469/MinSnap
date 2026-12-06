@@ -372,6 +372,35 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
         BlitRegionBits(hdc, ToLocal(POINT{ r.left, r.top }, origin), px, w, h);
         break;
     }
+    case T_STEP: {
+        // 红底圆标 + 白色粗体数字；直径随线宽档联动；编号由 RenumberSteps 实时写入 style
+        if (!EnsureGdiPlus()) break;
+        int D = StepDiameter(s.width);
+        REAL d = (REAL)D;
+        aa::Canvas cv(hdc);
+        if (g_clipValid) {
+            cv.g.SetClip(Gdiplus::RectF((REAL)g_clipLocal.left, (REAL)g_clipLocal.top,
+                                        (REAL)(g_clipLocal.right - g_clipLocal.left),
+                                        (REAL)(g_clipLocal.bottom - g_clipLocal.top)));
+        }
+        REAL x = (REAL)a.x - d / 2, y = (REAL)a.y - d / 2;
+        Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+        cv.g.FillEllipse(&white, x, y, d, d);
+        const REAL inset = 2.0f;  // 2px 白描边
+        Gdiplus::SolidBrush red(aa::C(STEP_RED));
+        cv.g.FillEllipse(&red, x + inset, y + inset, d - 2 * inset, d - 2 * inset);
+
+        Gdiplus::Font font(L"Microsoft YaHei UI", (REAL)(D * 0.54),
+                           Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush dig(Gdiplus::Color(255, 255, 255, 255));
+        Gdiplus::StringFormat fmt;
+        fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+        fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        wchar_t num[8]{};
+        swprintf_s(num, L"%d", s.style < 1 ? 1 : s.style);
+        cv.g.DrawString(num, -1, &font, Gdiplus::RectF(x, y, d, d), &fmt, &dig);
+        break;
+    }
     case T_TEXT: {
         if (!s.text.empty()) {
             RECT box = Normalize(s.a, s.b);          // a/b 即文本框左上 / 右下
@@ -400,11 +429,23 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
     }
 }
 
+void RenumberSteps()
+{
+    int n = 0;
+    for (auto& s : g_shapes) if (s.type == T_STEP) s.style = ++n;
+}
+
 void DrawShapes(HDC hdc, POINT origin, const RECT* clipLocal)
 {
     g_clipValid = (clipLocal != nullptr);
     if (clipLocal) g_clipLocal = *clipLocal;
 
+    RenumberSteps();
+    if (g_pendingActive && g_pending.type == T_STEP) {
+        int last = 0;
+        for (auto& s : g_shapes) if (s.type == T_STEP) last = s.style;
+        g_pending.style = last + 1;
+    }
     for (auto& s : g_shapes) DrawShape(hdc, s, origin);
     if (g_pendingActive) DrawShape(hdc, g_pending, origin);
 
@@ -416,6 +457,7 @@ void UndoShape()
     if (g_shapes.empty()) return;
     g_redo.push_back(g_shapes.back());
     g_shapes.pop_back();
+    RenumberSteps();
 }
 
 void RedoShape()
@@ -423,4 +465,5 @@ void RedoShape()
     if (g_redo.empty()) return;
     g_shapes.push_back(g_redo.back());
     g_redo.pop_back();
+    RenumberSteps();
 }

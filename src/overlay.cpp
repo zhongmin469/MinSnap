@@ -623,6 +623,7 @@ static const int ARROW_STYLES = 4;
 static int CbarWidth()
 {
     if (g_tool == T_MOSAIC) return SwatchX(2) + CB_SW + CB_PAD;
+    if (g_tool == T_STEP)   return WidthX(5) + CB_SW + CB_PAD;   // 只出 5 档尺寸，不出颜色
     if (g_tool == T_TEXT) {
         int row1 = BgColorX() + CB_SW + CB_PAD;
         int row2 = SpinX() + SPIN_EDIT + SPIN_BTNW + CB_PAD;
@@ -1325,14 +1326,14 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         }
     }
 
-    // 马赛克：3 种风格；其它工具：6 个推荐色 + 自定义色
+    // 马赛克：3 种风格；步骤序号：颜色固定红、不出色板；其它工具：6 个推荐色 + 自定义色
     int cy1 = CB_H1 / 2;
     if (g_tool == T_MOSAIC) {
         for (int i = 0; i < 3; ++i) {
             RECT r{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
             DrawStyleCell(hdc, r, i, g_mosaicStyle == i);
         }
-    } else {
+    } else if (g_tool != T_STEP) {
         for (int i = 0; i < 6; ++i) {
             RECT r{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
             DrawCell(hdc, r, kPalette[i], g_color == kPalette[i]);
@@ -1617,6 +1618,8 @@ static bool CbarCellAt(int x, int y, RECT& r, wchar_t* txt, size_t cap)
                     if (g_mosaicStyle == 0)      swprintf_s(txt, cap, L"马赛克格 %dpx", 4 + kWidths[j]);
                     else if (g_mosaicStyle == 1) swprintf_s(txt, cap, L"模糊半径 %dpx", 3 * kWidths[j] + 3);
                     else                         swprintf_s(txt, cap, L"毛玻璃强度 %d 档", j + 1);
+                } else if (g_tool == T_STEP) {
+                    swprintf_s(txt, cap, L"标号直径 %dpx", StepDiameter(kWidths[j]));
                 } else {
                     swprintf_s(txt, cap, L"线宽 %dpx", kWidths[j]);
                 }
@@ -1635,18 +1638,20 @@ static bool CbarCellAt(int x, int y, RECT& r, wchar_t* txt, size_t cap)
         }
         return false;
     }
-    for (int i = 0; i < 6; ++i) {
-        if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
-            r = RECT{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
-            swprintf_s(txt, cap, L"推荐色 #%02X%02X%02X",
-                       GetRValue(kPalette[i]), GetGValue(kPalette[i]), GetBValue(kPalette[i]));
+    if (g_tool != T_STEP) {
+        for (int i = 0; i < 6; ++i) {
+            if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+                r = RECT{ SwatchX(i), cy1 - CB_SW / 2, SwatchX(i) + CB_SW, cy1 + CB_SW / 2 };
+                swprintf_s(txt, cap, L"推荐色 #%02X%02X%02X",
+                           GetRValue(kPalette[i]), GetGValue(kPalette[i]), GetBValue(kPalette[i]));
+                return true;
+            }
+        }
+        if (x >= SwatchX(6) && x < SwatchX(6) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+            r = RECT{ SwatchX(6), cy1 - CB_SW / 2, SwatchX(6) + CB_SW, cy1 + CB_SW / 2 };
+            wcscpy_s(txt, cap, L"自定义颜色…");
             return true;
         }
-    }
-    if (x >= SwatchX(6) && x < SwatchX(6) + CB_SW && y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
-        r = RECT{ SwatchX(6), cy1 - CB_SW / 2, SwatchX(6) + CB_SW, cy1 + CB_SW / 2 };
-        wcscpy_s(txt, cap, L"自定义颜色…");
-        return true;
     }
     if (g_tool == T_ARROW) {
         static const wchar_t* kArrowName[ARROW_STYLES] = {
@@ -1778,24 +1783,26 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
-        for (int i = 0; i < 6; ++i) {
-            if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW &&
+        if (g_tool != T_STEP) {
+            for (int i = 0; i < 6; ++i) {
+                if (x >= SwatchX(i) && x < SwatchX(i) + CB_SW &&
+                    y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
+                    HidePicker(); HideFontList();
+                    g_color = kPalette[i];
+                    LogF("color -> %06X", (unsigned)g_color);
+                    if (g_edit) { InvalidateRect(g_edit, nullptr, TRUE); SetFocus(g_edit); }
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
+            if (x >= SwatchX(6) && x < SwatchX(6) + CB_SW &&
                 y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
-                HidePicker(); HideFontList();
-                g_color = kPalette[i];
-                LogF("color -> %06X", (unsigned)g_color);
-                if (g_edit) { InvalidateRect(g_edit, nullptr, TRUE); SetFocus(g_edit); }
-                InvalidateRect(hwnd, nullptr, FALSE);
+                HideFontList();
+                // 取色器开着时再点：取色器和整条面板一起收起
+                if (PickerVisible() && g_pickTarget == 0) HidePicker();   // 再点只收取色器，面板保留
+                else ShowPicker(0);
                 return 0;
             }
-        }
-        if (x >= SwatchX(6) && x < SwatchX(6) + CB_SW &&
-            y >= cy1 - CB_SW / 2 && y < cy1 + CB_SW / 2) {
-            HideFontList();
-            // 取色器开着时再点：取色器和整条面板一起收起
-            if (PickerVisible() && g_pickTarget == 0) HidePicker();   // 再点只收取色器，面板保留
-            else ShowPicker(0);
-            return 0;
         }
         if (g_tool == T_ARROW) {
             int y2 = CB_H1 + 3;
@@ -2151,6 +2158,11 @@ static void OffsetShape(Shape& s, int dx, int dy)
 static bool ShapeHit(const Shape& s, POINT p)
 {
     int pad = std::max(4, s.width);
+    if (s.type == T_STEP) {
+        int r = StepDiameter(s.width) / 2 + pad;
+        int dx = p.x - s.a.x, dy = p.y - s.a.y;
+        return dx * dx + dy * dy <= r * r;
+    }
     if (s.type == T_PEN) {
         for (auto& q : s.pts)
             if (abs(q.x - p.x) <= pad && abs(q.y - p.y) <= pad) return true;
@@ -2173,6 +2185,10 @@ static bool ShapeHit(const Shape& s, POINT p)
 
 static RECT ShapeBox(const Shape& s)
 {
+    if (s.type == T_STEP) {
+        int r = StepDiameter(s.width) / 2;
+        return RECT{ s.a.x - r, s.a.y - r, s.a.x + r, s.a.y + r };
+    }
     RECT r = Normalize(s.a, s.b);
     for (auto& q : s.pts) {
         r.left = std::min<LONG>(r.left, q.x);  r.top = std::min<LONG>(r.top, q.y);
@@ -2562,6 +2578,18 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         return 0;
                     }
                 }
+                if (g_tool == T_STEP) {
+                    // 步骤序号：单击落点，不拖拽；编号由 RenumberSteps 按顺序重排
+                    Shape sh;
+                    sh.type  = T_STEP;
+                    sh.a = sh.b = p;
+                    sh.width = g_width;
+                    g_shapes.push_back(sh);
+                    g_redo.clear();
+                    LogF("step badge at (%d,%d)", p.x, p.y);
+                    RefreshOverlays();
+                    return 0;
+                }
                 if (g_tool == T_TEXT) {
                     // 点在已有文字图层上：直接接着改这一条，不必重新拉框
                     int hit = -1;
@@ -2813,6 +2841,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             case 'P': t = T_PEN;     break;
             case 'T': t = T_TEXT;    break;
             case 'M': t = T_MOSAIC;  break;
+            case 'N': t = T_STEP;    break;
             case 'V': t = T_MOVE;    break;
             default: break;
             }
@@ -2870,10 +2899,10 @@ static const int TB_BTN   = 28;
 static const int TB_PAD   = 6;
 static const int TB_SEP   = 8;
 static const int TB_H     = 36;
-static const int TB_COUNT = 14;
+static const int TB_COUNT = 15;
 
 // 工具栏全表驱动：顺序 / 分组 / 图标 / 提示都写在这里
-// 布局：0 移动选区 | 1-7 工具 | 8-9 撤销重做 | 10-12 另存为、贴图、关闭 | 13 复制到剪贴板
+// 布局：0 移动选区 | 1-8 工具 | 9-10 撤销重做 | 11-13 另存为、贴图、关闭 | 14 复制到剪贴板
 enum { TBK_TOOL = 0, TBK_ACT };
 enum { TBA_UNDO = 0, TBA_REDO, TBA_COPY, TBA_SAVE, TBA_PIN, TBA_CLOSE };
 
@@ -2895,6 +2924,7 @@ static const TbBtnDef kBtns[TB_COUNT] = {
     { TBK_TOOL, T_PEN,     0,          4, L"画笔  <P>",                        false },
     { TBK_TOOL, T_TEXT,    0,          5, L"文字，拖动拉出文本框  <T>",        false },
     { TBK_TOOL, T_MOSAIC,  0,          6, L"马赛克  <M>",                      false },
+    { TBK_TOOL, T_STEP,    0,         15, L"步骤序号，单击落点  <N>",       false },
     { TBK_ACT,  T_NONE,    TBA_UNDO,   8, L"撤销  <Ctrl+Z>",                   true  },
     { TBK_ACT,  T_NONE,    TBA_REDO,   9, L"重做  <Ctrl+Y>",                   false },
     { TBK_ACT,  T_NONE,    TBA_SAVE,  11, L"另存为…  <Ctrl+S>",                 true  },
@@ -3087,6 +3117,16 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
         p.AddLine(L + 0.6f, (REAL)cy + 0.4f, (REAL)cx - 1.4f, B - 0.6f);
         p.AddLine((REAL)cx - 1.4f, B - 0.6f, R - 0.4f, T + 0.8f);
         g.DrawPath(&ck, &p);
+        break;
+    }
+    case 15: {  // 步骤序号：圆圈 + 数字 1
+        g.DrawEllipse(&pen, L, T, s * 2, s * 2);
+        Gdiplus::FontFamily fam(L"Segoe UI");
+        Gdiplus::Font font(&fam, 11.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::StringFormat sf;
+        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        g.DrawString(L"1", 1, &font, Gdiplus::RectF(L, T, s * 2, s * 2), &sf, &br);
         break;
     }
     default:

@@ -48,6 +48,7 @@ HBITMAP ComposeSelection(RECT sel, int& w, int& h, void** bitsOut)
     int saved = SaveDC(dc);
     IntersectClipRect(dc, 0, 0, w, h);
     POINT origin{ sel.left, sel.top };
+    RenumberSteps();
     for (auto& s : g_shapes) DrawShape(dc, s, origin);
     RestoreDC(dc, saved);
 
