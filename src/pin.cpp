@@ -1,4 +1,4 @@
-﻿// 贴图：把截好的图钉在屏幕上，可拖动、缩放、调透明度
+// 贴图：把截好的图钉在屏幕上，可拖动、缩放、调透明度
 #include "app.h"
 #include <windowsx.h>
 #include <algorithm>
@@ -92,7 +92,7 @@ static void PinCopy(HWND hwnd, PinData* p)
     LogF("pin copy %dx%d", p->w, p->h);
 }
 
-static void PinSave(HWND hwnd, PinData* p)
+static void PinSave(PinData* p)
 {
     bool ok = SaveBitsAs(p->bits, p->w, p->h);
     LogF("pin save %s", ok ? "ok" : "cancel/fail");
@@ -133,7 +133,7 @@ static void ShowPinMenu(HWND hwnd, PinData* p)
 
     switch (cmd) {
     case 1:  PinCopy(hwnd, p); break;
-    case 2:  PinSave(hwnd, p); break;
+    case 2:  PinSave(p); break;
     case 11: PinSetAlpha(hwnd, p, 255); break;
     case 12: PinSetAlpha(hwnd, p, 191); break;
     case 13: PinSetAlpha(hwnd, p, 128); break;

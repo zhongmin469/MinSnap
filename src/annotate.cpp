@@ -335,6 +335,39 @@ static void QuantizeBlocks(std::vector<BYTE>& px, int w, int h, int B)
     }
 }
 
+// 马赛克类标注每帧都要重新抓屏 + 最多 3 遍模糊，是拖动时最重的一笔开销。
+// 冻结的屏幕像素在一次截图会话内不变，所以「矩形 + 风格 + 强度」都没变时结果完全一致，
+// 缓存上一次的成品像素直接贴回去（单槽，多标注时最坏退化成重算，不会涨内存）。
+struct MosaicMemo {
+    RECT key{};          // 去夹取之前的原始矩形，缓存键
+    RECT rect{};         // 实际生效矩形（GrabRegionBits 夹到屏幕内的结果），用于贴图定位
+    int  style = -1;
+    int  width = -1;
+    std::vector<BYTE> px;
+    int  w = 0, h = 0;
+    bool ok = false;
+} g_mosaicMemo;
+
+// 缓存命中统计：下次 OpenOverlay 时把上一次会话的数据写进日志，用来盯性能回归
+static int    g_memoBuilds = 0;
+static int    g_memoHits = 0;
+static double g_memoBuildMs = 0.0;
+
+void ResetShapeMemo()
+{
+    g_mosaicMemo = MosaicMemo{};
+}
+
+// 关闭覆盖层时打一行：重建几次、命中几次、每次重建平均多少毫秒（性能回归就看它）
+void LogShapeMemoStats()
+{
+    if (g_memoBuilds + g_memoHits == 0) return;
+    LogF("mosaic memo: rebuild %d (avg %.2f ms) / hit %d",
+         g_memoBuilds, g_memoBuilds ? g_memoBuildMs / g_memoBuilds : 0.0, g_memoHits);
+    g_memoBuilds = g_memoHits = 0;
+    g_memoBuildMs = 0.0;
+}
+
 void DrawShape(HDC hdc, const Shape& s, POINT origin)
 {
     if (s.type == T_NONE) return;
@@ -381,43 +414,67 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
         break;
 
     case T_MOSAIC: {
-        RECT r = Normalize(s.a, s.b);
-        if (r.right <= r.left || r.bottom <= r.top) break;
+        RECT key = Normalize(s.a, s.b);
+        if (key.right <= key.left || key.bottom <= key.top) break;
 
-        int w = 0, h = 0;
-        std::vector<BYTE> px;
-        if (!GrabRegionBits(r, px, w, h)) break;      // r 会被夹到屏幕范围内
+        RECT r = key;                                  // GrabRegionBits 会把 r 夹到屏幕内
+        bool hit = g_mosaicMemo.ok && g_mosaicMemo.style == s.style &&
+                   g_mosaicMemo.width == s.width && EqualRect(&g_mosaicMemo.key, &key);
+        if (!hit) {
+            LARGE_INTEGER f{}, t0{};
+            QueryPerformanceCounter(&t0);
+            int w = 0, h = 0;
+            std::vector<BYTE> px;
+            if (!GrabRegionBits(r, px, w, h)) break;
 
-        if (s.style == 0) {
-            // 0 普通马赛克（微信式）：格内平均色，格边长 4 + 强度档（5..13px）
-            QuantizeBlocks(px, w, h, 4 + s.width);
-        } else if (s.style == 1) {
-            // 1 加强高斯模糊：半径 3×档 + 3（6..30px），三次盒式近似高斯
-            int rad = 3 * s.width + 3;
-            BlurBox(px, w, h, rad);
-            BlurBox(px, w, h, rad);
-            BlurBox(px, w, h, rad);
-        } else {
-            // 2 毛玻璃：两遍模糊 -> 3px 量化出磨砂颗粒 -> 提亮 18% + 细噪点
-            int rad = std::max(2, 2 * s.width + 2);
-            BlurBox(px, w, h, rad);
-            BlurBox(px, w, h, rad);
-            QuantizeBlocks(px, w, h, 3);
-            for (int y = 0; y < h; ++y) {
-                BYTE* q = px.data() + (size_t)y * w * 4;
-                for (int x = 0; x < w; ++x, q += 4) {
-                    // xorshift32：真随机感颗粒，避免线性哈希产生的斜纹
-                    unsigned hs = 2463534242u ^ (unsigned)(x * 73856093) ^ (unsigned)(y * 19349663);
-                    hs ^= hs << 13; hs ^= hs >> 17; hs ^= hs << 5;
-                    int j = (int)(hs % 15) - 7;
-                    for (int c = 0; c < 3; ++c) {
-                        int v = q[c] + (255 - q[c]) * 18 / 100 + j;
-                        q[c] = (BYTE)std::max(0, std::min(255, v));
+            if (s.style == 0) {
+                // 0 普通马赛克（微信式）：格内平均色，格边长 4 + 强度档（5..13px）
+                QuantizeBlocks(px, w, h, 4 + s.width);
+            } else if (s.style == 1) {
+                // 1 加强高斯模糊：半径 3×档 + 3（6..30px），三次盒式近似高斯
+                int rad = 3 * s.width + 3;
+                BlurBox(px, w, h, rad);
+                BlurBox(px, w, h, rad);
+                BlurBox(px, w, h, rad);
+            } else {
+                // 2 毛玻璃：两遍模糊 -> 3px 量化出磨砂颗粒 -> 提亮 18% + 细噪点
+                int rad = std::max(2, 2 * s.width + 2);
+                BlurBox(px, w, h, rad);
+                BlurBox(px, w, h, rad);
+                QuantizeBlocks(px, w, h, 3);
+                for (int y = 0; y < h; ++y) {
+                    BYTE* q = px.data() + (size_t)y * w * 4;
+                    for (int x = 0; x < w; ++x, q += 4) {
+                        // xorshift32：真随机感颗粒，避免线性哈希产生的斜纹
+                        unsigned hs = 2463534242u ^ (unsigned)(x * 73856093) ^ (unsigned)(y * 19349663);
+                        hs ^= hs << 13; hs ^= hs >> 17; hs ^= hs << 5;
+                        int j = (int)(hs % 15) - 7;
+                        for (int c = 0; c < 3; ++c) {
+                            int v = q[c] + (255 - q[c]) * 18 / 100 + j;
+                            q[c] = (BYTE)std::max(0, std::min(255, v));
+                        }
                     }
                 }
             }
+            g_mosaicMemo.key = key;
+            g_mosaicMemo.rect = r;
+            g_mosaicMemo.style = s.style;
+            g_mosaicMemo.width = s.width;
+            g_mosaicMemo.w = w;
+            g_mosaicMemo.h = h;
+            g_mosaicMemo.px.swap(px);
+            g_mosaicMemo.ok = true;
+
+            LARGE_INTEGER t1{};
+            QueryPerformanceCounter(&t1);
+            QueryPerformanceFrequency(&f);
+            g_memoBuildMs += (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+            ++g_memoBuilds;
+        } else {
+            ++g_memoHits;
         }
-        BlitRegionBits(hdc, ToLocal(POINT{ r.left, r.top }, origin), px, w, h);
+        BlitRegionBits(hdc, ToLocal(POINT{ g_mosaicMemo.rect.left, g_mosaicMemo.rect.top }, origin),
+                       g_mosaicMemo.px, g_mosaicMemo.w, g_mosaicMemo.h);
         break;
     }
     case T_STEP: {

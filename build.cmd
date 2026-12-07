@@ -31,7 +31,7 @@ echo [1/3] compiling resources...
 if errorlevel 1 goto :buildfail
 
 echo [2/3] compiling sources...
-cl /nologo /O2 /MT /EHsc /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE ^
+cl /nologo /O2 /Gy /Gw /GR- /MT /EHsc /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE ^
    src\*.cpp /Fo:build\ /Fe:build\Screenshotool.exe ^
    /link /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /OPT:REF /OPT:ICF /MANIFEST:NO ^
    build\app.res ^

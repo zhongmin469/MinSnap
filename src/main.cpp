@@ -322,7 +322,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
     g_msg = g_msgWnd;
 
     int hk = ApplyHotkeys();
-    BOOL hotkeyOk = (hk == 0 || hk == 2);
     UpdateTrayTip();
 
     AddTrayIcon();

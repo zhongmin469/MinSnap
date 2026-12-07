@@ -6,17 +6,21 @@ std::vector<MonitorGrab> g_mons;
 RECT g_vrect{};
 bool g_overlayOpen = false;
 
-static BOOL CALLBACK EnumProc(HMONITOR hmon, HDC, LPRECT, LPARAM)
+static BOOL CALLBACK EnumProc(HMONITOR hmon, HDC, LPRECT, LPARAM lp)
 {
     MONITORINFO mi{ sizeof(mi) };
     if (!GetMonitorInfoW(hmon, &mi)) return TRUE;
+    ((std::vector<RECT>*)lp)->push_back(mi.rcMonitor);
+    return TRUE;
+}
 
-    MonitorGrab g;
-    g.hmon = hmon;
-    g.rect = mi.rcMonitor;
-    g.w    = mi.rcMonitor.right - mi.rcMonitor.left;
-    g.h    = mi.rcMonitor.bottom - mi.rcMonitor.top;
-    if (g.w <= 0 || g.h <= 0) return TRUE;
+// 建一份显示器的三张 DIB：原图 / 离屏双缓冲（dim 副本按需再建）
+static void MakeGrab(MonitorGrab& g, const RECT& rc)
+{
+    g.rect = rc;
+    g.w    = rc.right - rc.left;
+    g.h    = rc.bottom - rc.top;
+    if (g.w <= 0 || g.h <= 0) return;
 
     g.dc = CreateCompatibleDC(nullptr);
 
@@ -31,7 +35,8 @@ static BOOL CALLBACK EnumProc(HMONITOR hmon, HDC, LPRECT, LPARAM)
     g.bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &g.bits, nullptr, 0);
     if (!g.bmp) {
         DeleteDC(g.dc);
-        return TRUE;
+        g.dc = nullptr;
+        return;
     }
     SelectObject(g.dc, g.bmp);
 
@@ -45,18 +50,34 @@ static BOOL CALLBACK EnumProc(HMONITOR hmon, HDC, LPRECT, LPARAM)
     } else {
         SelectObject(g.bufDc, g.bufBmp);
     }
-
-    g_mons.push_back(g);
-    return TRUE;
 }
 
 bool CaptureAllMonitors()
 {
-    FreeMonitors();
-    EnumDisplayMonitors(nullptr, nullptr, EnumProc, 0);
-    if (g_mons.empty()) {
+    // 显示器布局没变就复用已有的 DIB：每次热键重建 3 张 1920×1080（各 8 MB）的
+    // DIB section，光零页初始化就要好几毫秒，是抓屏延迟里最大的一块固定开销
+    std::vector<RECT> rects;
+    EnumDisplayMonitors(nullptr, nullptr, EnumProc, (LPARAM)&rects);
+    if (rects.empty()) {
         LogF("capture: no monitor");
         return false;
+    }
+
+    bool same = (rects.size() == g_mons.size());
+    for (size_t i = 0; same && i < rects.size(); ++i)
+        if (!EqualRect(&rects[i], &g_mons[i].rect)) same = false;
+
+    if (!same) {
+        FreeMonitors();
+        for (auto& rc : rects) {
+            MonitorGrab g;
+            MakeGrab(g, rc);
+            if (g.dc) g_mons.push_back(g);
+        }
+        if (g_mons.empty()) {
+            LogF("capture: no monitor buffer");
+            return false;
+        }
     }
 
     HDC screen = GetDC(nullptr);

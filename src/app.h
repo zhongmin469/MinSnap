@@ -191,6 +191,8 @@ void DrawArrowShape(HDC hdc, POINT a, POINT b, int width, COLORREF col, int styl
 void UndoShape();
 void RedoShape();
 void RenumberSteps();   // 步骤序号按图层顺序从 1 连续重排（删除/撤销后不留空号）
+void ResetShapeMemo();  // 换一次截图（冻结画面变了）后丢掉马赛克等形状的像素缓存
+void LogShapeMemoStats();
 HFONT TextFont(int px, int face = 0);   // 按字号/字体取或建字体（带缓存）
 const wchar_t* FontFaceName(int face); // 字体下标 -> 字体名
 int  FontFaceCount();

@@ -141,6 +141,21 @@ static LARGE_INTEGER g_tHotkey{};
 static double g_capMs = 0.0;
 static bool   g_firstPaint = false;
 
+// 离屏缓冲画一帧、最后一次 BitBlt 上屏：工具栏 / 色板这类自绘子窗口共用，
+// 免得每次重绘都手抄一遍 CreateCompatibleDC..DeleteDC 的样板代码
+template <class Fn>
+static void PaintBuffered(HDC hdc, int w, int h, Fn draw)
+{
+    HDC mem = CreateCompatibleDC(hdc);
+    HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    draw(mem);
+    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
 static double NowMs()
 {
     LARGE_INTEGER t;
@@ -253,39 +268,45 @@ static const int kDimKeep = 143;      // 112/255 的黑：保留 56% 亮度
 
 static void BuildDimCache()
 {
+    // 1×1 黑画刷与 DC 是常量，session 内只建一次
+    static HDC blackDC = nullptr;
+    static HBITMAP oneBlack = nullptr;
+    if (!blackDC) {
+        blackDC = CreateCompatibleDC(nullptr);
+        oneBlack = CreateBitmap(1, 1, 1, 32, nullptr);      // 全 0 = 黑
+        SelectObject(blackDC, oneBlack);
+    }
+    BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255 - kDimKeep, 0 };
+
     for (auto& m : g_mons) {
-        if (m.dimBmp || !m.dc) continue;
+        if (!m.dc) continue;
 
-        BITMAPINFO bi{};
-        bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-        bi.bmiHeader.biWidth       = m.w;
-        bi.bmiHeader.biHeight      = -m.h;
-        bi.bmiHeader.biPlanes      = 1;
-        bi.bmiHeader.biBitCount    = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
+        // DIB 复用（显示器布局不变时只重画内容），避免每次热键都重新分配 8 MB
+        if (!m.dimBmp) {
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth       = m.w;
+            bi.bmiHeader.biHeight      = -m.h;
+            bi.bmiHeader.biPlanes      = 1;
+            bi.bmiHeader.biBitCount    = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
 
-        m.dimBmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &m.dimBits, nullptr, 0);
-        if (!m.dimBmp) continue;
+            m.dimBmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &m.dimBits, nullptr, 0);
+            if (!m.dimBmp) continue;
 
-        m.dimDc = CreateCompatibleDC(nullptr);
-        if (!m.dimDc) {
-            DeleteObject(m.dimBmp);
-            m.dimBmp = nullptr;
-            m.dimBits = nullptr;
-            continue;
+            m.dimDc = CreateCompatibleDC(nullptr);
+            if (!m.dimDc) {
+                DeleteObject(m.dimBmp);
+                m.dimBmp = nullptr;
+                m.dimBits = nullptr;
+                continue;
+            }
+            SelectObject(m.dimDc, m.dimBmp);
         }
-        SelectObject(m.dimDc, m.dimBmp);
-        BitBlt(m.dimDc, 0, 0, m.w, m.h, m.dc, 0, 0, SRCCOPY);
 
+        BitBlt(m.dimDc, 0, 0, m.w, m.h, m.dc, 0, 0, SRCCOPY);
         // 用 GDI 的加速混合铺一层 112/255 的黑，比逐像素循环快得多
-        HDC blackDC = CreateCompatibleDC(nullptr);
-        HBITMAP one = CreateBitmap(1, 1, 1, 32, nullptr);   // 全 0 = 黑
-        HGDIOBJ ob = SelectObject(blackDC, one);
-        BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255 - kDimKeep, 0 };
         GdiAlphaBlend(m.dimDc, 0, 0, m.w, m.h, blackDC, 0, 0, 1, 1, bf);
-        SelectObject(blackDC, ob);
-        DeleteObject(one);
-        DeleteDC(blackDC);
         // 贴到窗口时 alpha 不参与拼接（GDI BitBlt），不必再整形
 
         BYTE* p = (BYTE*)m.dimBits;
@@ -403,7 +424,7 @@ struct MagInfo {
     RECT  all{};       // box + label 的并集（虚拟坐标），用于局部刷新
 };
 
-static void MagText(int idx, POINT cursor, wchar_t* txt, int cch)
+static void MagText(POINT cursor, wchar_t* txt, int cch)
 {
     bool ok = false;
     COLORREF c = SamplePixel(cursor, &ok);
@@ -428,7 +449,7 @@ static MagInfo MagnifierGeom(int idx, POINT cursor)
     if (by < 4) by = 4;
 
     wchar_t txt[64];
-    MagText(idx, cursor, txt, 64);
+    MagText(cursor, txt, 64);
 
     HDC dc = GetDC(nullptr);
     SIZE sz{};
@@ -510,7 +531,7 @@ static void DrawMagnifier(HDC hdc, int idx, POINT cursor, const MagInfo& mi)
     DeleteObject(pen);
 
     wchar_t txt[64];
-    MagText(idx, cursor, txt, 64);
+    MagText(cursor, txt, 64);
     DrawLabelBox(hdc, mi.label.left, mi.label.top, txt, g_fontLabel);
 }
 
@@ -1419,10 +1440,10 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
             if (g_width == kWidths[j]) {
                 Gdiplus::Graphics g(hdc);
                 GdiPlusBegin(g);
-                Gdiplus::RectF rc((REAL)r.left, (REAL)r.top,
-                                  (REAL)(r.right - r.left), (REAL)(r.bottom - r.top));
+                Gdiplus::RectF pill((REAL)r.left, (REAL)r.top,
+                                    (REAL)(r.right - r.left), (REAL)(r.bottom - r.top));
                 Gdiplus::GraphicsPath p;
-                RoundPath(p, rc, 5.0f);
+                RoundPath(p, pill, 5.0f);
                 Gdiplus::SolidBrush b(ToC(Th().pillSel));
                 g.FillPath(&b, &p);
             }
@@ -1559,10 +1580,10 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
             g.FillPath(&b, &p);
             Gdiplus::Pen pn(ToC(Th().fieldBorder), 1.0f);
             g.DrawPath(&pn, &p);
-            Gdiplus::Pen sep(ToC(Th().divider), 1.0f);
-            g.DrawLine(&sep, (REAL)(box.left + SPIN_EDIT), (REAL)box.top + 2.0f,
+            Gdiplus::Pen div(ToC(Th().divider), 1.0f);
+            g.DrawLine(&div, (REAL)(box.left + SPIN_EDIT), (REAL)box.top + 2.0f,
                              (REAL)(box.left + SPIN_EDIT), (REAL)box.bottom - 2.0f);
-            g.DrawLine(&sep, (REAL)(box.left + SPIN_EDIT), (REAL)midY,
+            g.DrawLine(&div, (REAL)(box.left + SPIN_EDIT), (REAL)midY,
                              (REAL)box.right - 2.0f, (REAL)midY);
         }
 
@@ -1879,14 +1900,7 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT rc{}; GetClientRect(hwnd, &rc);
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
-        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
-        PaintColorbar(hwnd, memDC);
-        BitBlt(hdc, 0, 0, rc.right, rc.bottom, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
+        PaintBuffered(hdc, rc.right, rc.bottom, [&](HDC mem) { PaintColorbar(hwnd, mem); });
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -2112,7 +2126,7 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 // ---------------- 覆盖层绘制 ----------------
-static bool ShouldShowMag(POINT cursor)
+static bool ShouldShowMag()
 {
     if (g_magSuppress) return false;
     if (g_edit) return false;                 // 正在输入文字时不挡视线
@@ -2148,7 +2162,7 @@ static void RefreshCursorVisual()
     }
 
     int mi = MonitorIndexAt(p);
-    if (mi < 0 || !ShouldShowMag(p)) return;
+    if (mi < 0 || !ShouldShowMag()) return;
 
     MagInfo g = MagnifierGeom(mi, p);
     if (!g.shown) return;
@@ -2157,13 +2171,30 @@ static void RefreshCursorVisual()
     g_magValid = true;
 }
 
-static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
+// 屏幕坐标的「旧 + 新」并集（带外扩），用于拖动时只刷变化的那几块
+static void InvalidateUnion(const RECT& a, const RECT& b, int margin)
+{
+    RECT u;
+    UnionRect(&u, &a, &b);
+    InflateRect(&u, margin, margin);
+    InvalidateVirt(u);
+}
+
+static void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
 {
     const MonitorGrab& m = g_mons[idx];
 
-    // 底：整屏压暗副本（一次 BitBlt，取代原来的逐帧多次 AlphaBlend）
-    if (m.dimDc) BitBlt(hdc, 0, 0, m.w, m.h, m.dimDc, 0, 0, SRCCOPY);
-    else         BitBlt(hdc, 0, 0, m.w, m.h, m.dc,    0, 0, SRCCOPY);
+    // 脏矩形：只在 ps.rcPaint 范围内重铺底色 + 裁掉区外图元。
+    // 拖动标注时每帧从「整屏 8 MB 重铺」降到「几个几十像素的小方块」。
+    RECT clip{ 0, 0, m.w, m.h };
+    if (dirty && !IntersectRect(&clip, &clip, dirty)) return;
+    int savedDc = SaveDC(hdc);
+    IntersectClipRect(hdc, clip.left, clip.top, clip.right, clip.bottom);
+
+    // 底：压暗副本（一次 BitBlt，取代原来的逐帧多次 AlphaBlend）
+    HDC base = m.dimDc ? m.dimDc : m.dc;
+    BitBlt(hdc, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top,
+           base, clip.left, clip.top, SRCCOPY);
 
     POINT cursor{};
     GetCursorPos(&cursor);
@@ -2184,13 +2215,13 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
             if (tl.x >= m.rect.left && tl.x < m.rect.right &&
                 tl.y >= m.rect.top && tl.y < m.rect.bottom) {
                 wchar_t txt[128];
-                const HoverCand* hc = HoverCandNow();
+                const HoverCand* cand = HoverCandNow();
                 wchar_t extra[64] = L"";
-                if (hc && hc->kind[0]) {
-                    swprintf_s(extra, L"  %s", hc->kind);
-                    if (hc->name[0]) {
+                if (cand && cand->kind[0]) {
+                    swprintf_s(extra, L"  %s", cand->kind);
+                    if (cand->name[0]) {
                         wchar_t nm[40];
-                        wcsncpy_s(nm, hc->name, 18);
+                        wcsncpy_s(nm, cand->name, 18);
                         // 截断后可能停在 "App - " 这种分隔符上，收掉尾部空格与连字符
                         for (size_t k = wcslen(nm); k > 0; --k) {
                             wchar_t c = nm[k - 1];
@@ -2225,7 +2256,8 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
             SelectObject(hdc, of);
             DrawLabelBox(hdc, (m.w - tw) / 2, 48, hint, g_fontLabel);
         }
-        if (cursorHere && ShouldShowMag(cursor)) DrawMagnifier(hdc, idx, cursor, MagnifierGeom(idx, cursor));
+        if (cursorHere && ShouldShowMag()) DrawMagnifier(hdc, idx, cursor, MagnifierGeom(idx, cursor));
+        RestoreDC(hdc, savedDc);
         return;
     }
 
@@ -2300,7 +2332,8 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
         DrawLabelBox(hdc, x, y, txt, g_fontLabel);
     }
 
-    if (cursorHere && ShouldShowMag(cursor)) DrawMagnifier(hdc, idx, cursor, MagnifierGeom(idx, cursor));
+    if (cursorHere && ShouldShowMag()) DrawMagnifier(hdc, idx, cursor, MagnifierGeom(idx, cursor));
+    RestoreDC(hdc, savedDc);
 }
 
 // ---------------- 命中测试 ----------------
@@ -2649,9 +2682,10 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const MonitorGrab& m = g_mons[idx];
         if (m.bufDc) {
             // 全画在离屏缓冲里，最后一次 BitBlt 上屏：光标拖动时不再逐图元闪烁
-            DrawOverlay(hwnd, m.bufDc, idx);
             RECT r = ps.rcPaint;
             if (IsRectEmpty(&r)) r = RECT{ 0, 0, m.w, m.h };
+            bool full = (r.left <= 0 && r.top <= 0 && r.right >= m.w && r.bottom >= m.h);
+            DrawOverlay(m.bufDc, idx, full ? nullptr : &r);
             r.left   = std::max<LONG>(0, r.left);
             r.top    = std::max<LONG>(0, r.top);
             r.right  = std::min<LONG>(m.w, r.right);
@@ -2660,7 +2694,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 BitBlt(hdc, r.left, r.top, r.right - r.left, r.bottom - r.top,
                        m.bufDc, r.left, r.top, SRCCOPY);
         } else {
-            DrawOverlay(hwnd, hdc, idx);
+            DrawOverlay(hdc, idx, nullptr);
         }
         EndPaint(hwnd, &ps);
         g_paintSum += NowMs() - t0;
@@ -2903,14 +2937,16 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GetCursorPos(&p);
 
         if (g_dragMode == 1) {
+            RECT was = g_sel;
             POINT q = SnapDragPoint(ClampPoint(p), true, true);
             RECT r = Normalize(g_dragStart, q);
             g_sel = ClampRect(r);
             if (g_sel.right - g_sel.left < 2) g_sel.right = g_sel.left + 2;
             if (g_sel.bottom - g_sel.top < 2) g_sel.bottom = g_sel.top + 2;
-            RefreshOverlays();
+            InvalidateUnion(was, g_sel, 40);
             UpdateToolbar();
         } else if (g_dragMode == 2) {
+            RECT was = g_sel;
             int dx = p.x - g_dragStart.x;
             int dy = p.y - g_dragStart.y;
             RECT r = g_selStart;
@@ -2921,17 +2957,19 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (r.bottom > g_vrect.bottom) OffsetRect(&r, 0, g_vrect.bottom - r.bottom);
             SnapMoveRect(r);                    // 整块移动时贴着画面上的边
             g_sel = r;
-            RefreshOverlays();
+            InvalidateUnion(was, g_sel, 40);
             UpdateToolbar();
         } else if (g_dragMode == 3) {
             // 只吸"正在动的那几条边"：竖边拖只改 x，横边拖只改 y，四角两边都吸
             int hh = g_dragHandle;
             bool moveX = (hh == 0 || hh == 2 || hh == 3 || hh == 4 || hh == 6 || hh == 7);
             bool moveY = (hh == 0 || hh == 1 || hh == 2 || hh == 4 || hh == 5 || hh == 6);
+            RECT was = g_sel;
             ApplyResize(SnapDragPoint(ClampPoint(p), moveX, moveY));
-            RefreshOverlays();
+            InvalidateUnion(was, g_sel, 40);
             UpdateToolbar();
         } else if (g_dragMode == 4) {
+            RECT was = ShapeBox(g_pending);
             POINT q = ClampPoint(p);
             if (g_pending.type == T_PEN) {
                 if (g_pending.pts.empty() ||
@@ -2940,8 +2978,9 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             q = ShiftConstrain(g_pending, q);
             g_pending.b = q;
-            RefreshOverlays();
+            InvalidateUnion(was, ShapeBox(g_pending), 24);
         } else if (g_dragMode == 6) {
+            RECT was = g_sel;
             int dx = p.x - g_dragStart.x, dy = p.y - g_dragStart.y;
             RECT r = g_selSnap;
             OffsetRect(&r, dx, dy);
@@ -2957,11 +2996,12 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_sel = r;
             g_shapes = g_shapesSnap;
             for (auto& s : g_shapes) OffsetShape(s, dx, dy);
-            RefreshOverlays();
+            InvalidateUnion(was, g_sel, 40);
             UpdateToolbar();
         } else if (g_dragMode == 7) {
             if (g_moveIdx >= 0 && g_moveIdx < (int)g_shapesSnap.size() && g_moveIdx < (int)g_shapes.size()) {
                 Shape s = g_shapesSnap[g_moveIdx];
+                RECT was = ShapeBox(s);
                 int dx = p.x - g_dragStart.x, dy = p.y - g_dragStart.y;
                 RECT bb = ShapeBox(s);
                 if (bb.left + dx < g_sel.left)     dx = g_sel.left - bb.left;
@@ -2970,14 +3010,15 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (bb.bottom + dy > g_sel.bottom) dy = g_sel.bottom - bb.bottom;
                 OffsetShape(s, dx, dy);
                 g_shapes[g_moveIdx] = s;
-                RefreshOverlays();
+                InvalidateUnion(was, ShapeBox(s), 24);
             }
         } else if (g_dragMode == 5) {
+            RECT was = ShapeBox(g_pending);
             POINT q = ClampPoint(p);
             q.x = std::max(g_sel.left, std::min<LONG>(q.x, g_sel.right));
             q.y = std::max(g_sel.top,  std::min<LONG>(q.y, g_sel.bottom));
             g_pending.b = q;
-            RefreshOverlays();
+            InvalidateUnion(was, ShapeBox(g_pending), 24);
         } else {
             bool hoverChanged = false;
             if (!g_hasSel) hoverChanged = UpdateHover();
@@ -3657,14 +3698,7 @@ static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         RECT rc{};
         GetClientRect(hwnd, &rc);
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
-        PaintToolbar(memDC, rc);
-        BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
+        PaintBuffered(hdc, w, h, [&](HDC mem) { PaintToolbar(mem, rc); });
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -3939,6 +3973,7 @@ void OpenOverlay()
     g_shapes.clear();
     g_redo.clear();
     g_pendingActive = false;
+    ResetShapeMemo();           // 冻结画面换了，马赛克缓存必须作废
     g_width       = 3;          // 每次截图默认线宽 3px
     g_mosaicStyle = 0;          // 默认传统马赛克
     g_hasSel   = false;
@@ -4052,6 +4087,7 @@ void CloseOverlay(const char* why)
 
     if (g_paintN > 0)
         LogF("paint avg %.2f ms over %d frames", g_paintSum / g_paintN, g_paintN);
+    LogShapeMemoStats();
 
     FreeMonitors();
     // 抓屏与 UIA 释放后把常驻页交回系统：托盘程序不该留一笔“高水位”工作集
