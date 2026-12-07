@@ -36,7 +36,7 @@ static HICON g_iconLarge = nullptr;
 
 // ---- 开机自启：HKCU\...\Run ----
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t* kRunVal = L"Screenshotool";
+static const wchar_t* kRunVal = L"MinSnap";
 
 bool IsAutoStartEnabled()
 {
@@ -80,7 +80,7 @@ static void AddTrayIcon()
     nid.uFlags           = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
     nid.hIcon            = g_iconSmall ? g_iconSmall : LoadIconW(nullptr, IDI_APPLICATION);
-    std::wstring tip = L"Screenshotool — ";
+    std::wstring tip = L"MinSnap — ";
     tip += g_cfg.hotkeyShot.empty() ? L"托盘截图" : g_cfg.hotkeyShot + L" 截图";
     tip += L" / ";
     tip += g_cfg.hotkeyPin.empty() ? L"无贴图键" : g_cfg.hotkeyPin + L" 贴剪贴板";
@@ -94,7 +94,7 @@ void UpdateTrayTip()
     nid.hWnd    = g_msgWnd;
     nid.uID     = ID_TRAY;
     nid.uFlags  = NIF_TIP;
-    std::wstring tip = L"Screenshotool — ";
+    std::wstring tip = L"MinSnap — ";
     tip += g_cfg.hotkeyShot.empty() ? L"托盘截图" : g_cfg.hotkeyShot + L" 截图";
     tip += L" / ";
     tip += g_cfg.hotkeyPin.empty() ? L"无贴图键" : g_cfg.hotkeyPin + L" 贴剪贴板";

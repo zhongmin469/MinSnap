@@ -3,7 +3,7 @@
 
 #define IDI_APP 1
 
-IDI_APP ICON "Screenshotool.ico"
+IDI_APP ICON "MinSnap.ico"
 IDI_APP RT_MANIFEST "app.manifest"
 
 VS_VERSION_INFO VERSIONINFO
@@ -19,12 +19,12 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "Screenshotool"
+            VALUE "CompanyName", "MinSnap"
             VALUE "FileDescription", "Lightweight screenshot utility"
             VALUE "FileVersion", "1.0.0.0"
-            VALUE "InternalName", "Screenshotool"
-            VALUE "OriginalFilename", "Screenshotool.exe"
-            VALUE "ProductName", "Screenshotool"
+            VALUE "InternalName", "MinSnap"
+            VALUE "OriginalFilename", "MinSnap.exe"
+            VALUE "ProductName", "MinSnap"
             VALUE "ProductVersion", "1.0.0.0"
             VALUE "LegalCopyright", "MIT License"
             VALUE "Comments", "F2 capture / F3 pin clipboard"

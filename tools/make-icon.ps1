@@ -1,8 +1,8 @@
-# Generate Screenshotool.ico (multi-size, PNG-compressed frames)
+# Generate MinSnap.ico (multi-size, PNG-compressed frames)
 # usage: powershell -File tools\make-icon.ps1
 Add-Type -AssemblyName System.Drawing
 
-$out = Join-Path $PSScriptRoot "..\src\res\Screenshotool.ico"
+$out = Join-Path $PSScriptRoot "..\src\res\MinSnap.ico"
 $outDir = Split-Path $out -Parent
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
 

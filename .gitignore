@@ -16,3 +16,8 @@
 # runtime logs
 s0-metrics.log
 s1-metrics.log
+MinSnap.log
+
+# internal docs
+/docs/
+项目说明文档.md

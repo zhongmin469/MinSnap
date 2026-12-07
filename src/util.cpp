@@ -16,7 +16,7 @@ void LogF(const char* fmt, ...)
     wchar_t dir[MAX_PATH];
     GetExeDir(dir, MAX_PATH);
     wchar_t path[MAX_PATH];
-    swprintf_s(path, L"%s\\s1-metrics.log", dir);
+    swprintf_s(path, L"%s\\MinSnap.log", dir);
 
     FILE* f = nullptr;
     if (_wfopen_s(&f, path, L"a") != 0 || !f) return;

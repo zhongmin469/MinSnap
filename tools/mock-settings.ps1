@@ -1,4 +1,4 @@
-﻿# Render the settings-window interaction mockup (1:1 pixel spec for the Win32 implementation)
+# Render the settings-window interaction mockup (1:1 pixel spec for the Win32 implementation)
 # usage: powershell -File tools\mock-settings.ps1
 Add-Type -AssemblyName System.Drawing
 
@@ -56,7 +56,7 @@ Box $ox $oy $W $H 10 $bg $border 1
 
 # title
 Txt "设置" ($ox + 26) ($oy + 14) 200 34 $text 18 "Bold"
-Txt "Screenshotool" ($ox + 26) ($oy + 46) 240 20 $sub 12
+Txt "MinSnap" ($ox + 26) ($oy + 46) 240 20 $sub 12
 $penX = New-Object System.Drawing.Pen($sub, 1.6)
 $g.DrawLine($penX, $ox + $W - 38, $oy + 26, $ox + $W - 26, $oy + 38)
 $g.DrawLine($penX, $ox + $W - 26, $oy + 26, $ox + $W - 38, $oy + 38)
@@ -93,7 +93,7 @@ for ($i = 0; $i -lt 4; $i++) {
 Txt "保存" $cx ($oy + 300) 200 20 $sub 12
 Txt "保存目录" $cx ($oy + 330) 80 28 $text 13
 Box ($cx + 92) ($oy + 326) 300 30 6 $fieldBg $border
-Txt "D:\Pictures\Screenshotool" ($cx + 104) ($oy + 326) 280 30 (C 200 205 212) 12
+Txt "D:\Pictures\MinSnap" ($cx + 104) ($oy + 326) 280 30 (C 200 205 212) 12
 Box ($cx + 400) ($oy + 326) 72 30 6 $panel $border
 Txt "浏览…" ($cx + 400) ($oy + 326) 72 30 $text 12 "Regular" "Center"
 

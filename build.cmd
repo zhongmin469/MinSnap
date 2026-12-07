@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================
-rem  Screenshotool build script
+rem  MinSnap build script
 rem  usage: build.cmd           build only
 rem         build.cmd run       build + run in background (tray)
 rem         build.cmd selftest  build + self test (capture -> clipboard -> exit)
@@ -32,18 +32,18 @@ if errorlevel 1 goto :buildfail
 
 echo [2/3] compiling sources...
 cl /nologo /O2 /Gy /Gw /GR- /MT /EHsc /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE ^
-   src\*.cpp /Fo:build\ /Fe:build\Screenshotool.exe ^
+   src\*.cpp /Fo:build\ /Fe:build\MinSnap.exe ^
    /link /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /OPT:REF /OPT:ICF /MANIFEST:NO ^
    build\app.res ^
    user32.lib gdi32.lib shell32.lib psapi.lib msimg32.lib dwmapi.lib ^
    ole32.lib oleaut32.lib windowscodecs.lib uuid.lib advapi32.lib
 if errorlevel 1 goto :buildfail
 
-echo [3/3] built: build\Screenshotool.exe
-for %%F in (build\Screenshotool.exe) do echo size: %%~zF bytes
+echo [3/3] built: build\MinSnap.exe
+for %%F in (build\MinSnap.exe) do echo size: %%~zF bytes
 
-if /i "%1"=="run"      start "" build\Screenshotool.exe
-if /i "%1"=="selftest" build\Screenshotool.exe --selftest
+if /i "%1"=="run"      start "" build\MinSnap.exe
+if /i "%1"=="selftest" build\MinSnap.exe --selftest
 goto :ok
 
 :novcvars

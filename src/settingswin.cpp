@@ -212,7 +212,7 @@ static void Paint(HDC dc, int W, int H)
 
     // 标题
     Text(dc, L"设置", { x, P(16), x + P(240), P(44) }, COL_TEXT, g_fTitle);
-    Text(dc, L"Screenshotool", { x, P(46), x + P(240), P(64) }, COL_SUB, g_fSmall);
+    Text(dc, L"MinSnap", { x, P(46), x + P(240), P(64) }, COL_SUB, g_fSmall);
 
     // 关闭按钮
     {
@@ -484,7 +484,7 @@ static void LoadDraft()
 static void ResetDraft()
 {
     d.dir       = DefaultSaveDir();
-    d.name      = L"Screenshot_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
+    d.name      = L"MinSnap_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
     d.hotShot   = L"F2";
     d.hotPin    = L"F3";
     d.action    = ACT_COPY;
@@ -560,7 +560,7 @@ static void Commit()
 // ---------------- EDIT 子类 ----------------
 static LRESULT CALLBACK EditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    // 点进/切到输入框时，取消“录制快捷键”状态，否则按键会被两个地方同时抢
+    // 进入输入框时退出热键录制态，避免按键被两处同时处理
     if (m == WM_SETFOCUS && g_hotRec) {
         g_hotRec = 0;
         g_err.clear();
@@ -630,7 +630,7 @@ static void BuildFonts()
     g_fHint  = mk(11, FW_NORMAL);
 }
 
-// EDIT 子窗的底色画刷：主题变了就地重建，避免残留上一套配色
+// EDIT 子窗底色画刷：主题变化时就地重建，避免沿用旧配色
 static HBRUSH FieldBrush()
 {
     static COLORREF cached = 0;

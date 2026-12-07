@@ -1,5 +1,5 @@
 // ============================================================
-//  Screenshotool - 公共定义
+//  MinSnap - 公共定义
 //  S1：多屏覆盖层 + 选区编辑 + 标注 + 导出
 // ============================================================
 #pragma once
@@ -40,7 +40,7 @@ struct MonitorGrab {
     HDC      dimDc   = nullptr;
     void*    dimBits = nullptr;
 
-    // 离屏双缓冲：每帧先画在这里，最后一次 BitBlt 上屏，避免逐图元绘制被看见
+    // 离屏双缓冲：每帧先绘制到此，再一次性 BitBlt 上屏，避免逐图元可见
     HBITMAP  bufBmp  = nullptr;
     HDC      bufDc   = nullptr;
     void*    bufBits = nullptr;
@@ -129,7 +129,7 @@ enum AfterAction {
 };
 
 struct Settings {
-    std::wstring saveDir;        // 空 = 图片\Screenshotool
+    std::wstring saveDir;        // 空 = 图片\MinSnap
     std::wstring nameTemplate;   // {yyyy}{MM}{dd}{HH}{mm}{ss}
     int          afterAction = ACT_COPY;
     int          pinAlpha    = 255;

@@ -1,4 +1,4 @@
-﻿// 覆盖层：多显示器窗口、选区交互、放大镜、工具栏
+// 覆盖层：多显示器窗口、选区交互、放大镜、工具栏
 #include "app.h"
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -142,7 +142,7 @@ static double g_capMs = 0.0;
 static bool   g_firstPaint = false;
 
 // 离屏缓冲画一帧、最后一次 BitBlt 上屏：工具栏 / 色板这类自绘子窗口共用，
-// 免得每次重绘都手抄一遍 CreateCompatibleDC..DeleteDC 的样板代码
+// 封装 CreateCompatibleDC/DeleteDC，减少重绘路径样板代码
 template <class Fn>
 static void PaintBuffered(HDC hdc, int w, int h, Fn draw)
 {
@@ -262,7 +262,7 @@ static void SnapMoveRect(RECT& r)
 }
 
 // ---------------- 遮罩 ----------------
-// 原来每帧对整屏做 4 次 GdiAlphaBlend（1×1 拉伸），鼠标一动就整屏重算，观感就是“闪”。
+// 旧实现每帧对整屏做 4 次 GdiAlphaBlend（1×1 拉伸），鼠标移动即整屏重算，表现为闪烁。
 // 改成抓屏后一次性生成压暗副本，绘制时整屏只贴一次，再按选区把原图贴回去。
 static const int kDimKeep = 143;      // 112/255 的黑：保留 56% 亮度
 
@@ -1420,7 +1420,7 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         Gdiplus::Graphics g(hdc);
         GdiPlusBegin(g);
         Gdiplus::SolidBrush bg(ToC(Th().panelBg));
-        // 先把整块填满：即使 region 没设上，四角也是面板色而不是黑的
+        // 先填充整块：region 设置失败时四角仍为面板色，不出现黑角
         g.FillRectangle(&bg, (REAL)0, (REAL)0, (REAL)rc.right, (REAL)rc.bottom);
         Gdiplus::RectF r(0.5f, 0.5f, (REAL)rc.right - 1.0f, (REAL)rc.bottom - 1.0f);
         Gdiplus::GraphicsPath p;
@@ -1638,7 +1638,7 @@ static void ApplyFontSize()
     if (g_colorbar) InvalidateRect(g_colorbar, nullptr, FALSE);
 }
 
-// 输入态里改了数字：合法就立刻套到当前文字上（和以前的 EN_CHANGE 一致）
+// 输入态修改数字：合法值立即应用到当前文字（等同 EN_CHANGE）
 static void SetFontSizeFromBuf()
 {
     int v = _wtoi(g_sizeBuf);
@@ -2758,14 +2758,14 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_LBUTTONDOWN: {
 
-        // 正在输入字号时，点画面只负责收尾，不再顺手起一个新标注
+        // 输入字号期间，点击画面仅结束输入，不新建标注
         if (g_sizeTyping) {
             g_sizeTyping = false;
             if (g_colorbar && IsWindow(g_colorbar)) InvalidateRect(g_colorbar, nullptr, FALSE);
             return 0;
         }
 
-        // 正在输入文字时，点一下只负责“结束输入”，不再顺手开始新的动作
+        // 输入文字期间，点击仅结束输入，不触发新动作
         if (g_edit) {
             CommitText();
             SetFocus(hwnd);
@@ -3039,7 +3039,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GetCursorPos(&p);
 
         if (g_dragMode == 1) {
-            // 松手这一下也要吸：否则最后一步的坐标会把拖拽中的吸附结果覆盖掉
+            // 松手时同样执行吸附，避免末次坐标覆盖拖拽中的吸附结果
             POINT q = SnapDragPoint(ClampPoint(p), true, true);
             RECT r = ClampRect(Normalize(g_dragStart, q));
             if (r.right - r.left < 4 || r.bottom - r.top < 4) {
@@ -3202,7 +3202,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CTLCOLOREDIT: {
         HDC hdc = (HDC)wp;
         // 输入时就按选的颜色显示，所见即所得。
-        // 以前这里把“太暗的颜色”强行换成白色，结果选黑色也变白，等于配色失效。
+        // 旧逻辑把偏暗颜色改为白色，选黑色也会变白，导致配色失效。
         SetTextColor(hdc, g_color);
         if (g_textBg == CLR_NONE) {
             SetBkMode(hdc, TRANSPARENT);          // 透明底：只画字
@@ -3234,7 +3234,7 @@ static const int TB_SEP   = 15;      // 分组间距，中间画一条 1px 短�
 static const int TB_H     = 36;
 static const int TB_COUNT = 15;
 
-// 工具栏全表驱动：顺序 / 分组 / 图标 / 提示都写在这里
+// 工具栏由静态表驱动：顺序、分组、图标、提示集中定义
 // 布局：0 移动选区 | 1-8 工具 | 9-10 撤销重做 | 11-13 另存为、贴图、关闭 | 14 复制到剪贴板
 enum { TBK_TOOL = 0, TBK_ACT };
 enum { TBA_UNDO = 0, TBA_REDO, TBA_COPY, TBA_SAVE, TBA_PIN, TBA_CLOSE };
@@ -3949,7 +3949,7 @@ void UpdateToolbar()
                 InvalidateRect(g_colorbar, nullptr, FALSE);
             }
 
-            // 字号数字是自绘的，这里不用再摆原生输入框；换工具时顺手退出输入态
+            // 字号为自绘控件，无原生输入框；切换工具时退出输入态
             if (g_sizeTyping && g_tool != T_TEXT) g_sizeTyping = false;
         }
     }
@@ -3962,7 +3962,7 @@ void OpenOverlay()
     QueryPerformanceCounter(&g_tHotkey);
 
     // UIA 工作线程按需拉起：CoCreate + 首次跨进程调用约 100ms，
-    // 放在抓屏之前，和抓屏并行，用户感觉不到
+    // 在抓屏前启动，与抓屏并行，不增加可见延迟
     UiaStart();
 
     if (!CaptureAllMonitors()) return;

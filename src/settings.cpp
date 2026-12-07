@@ -76,7 +76,7 @@ std::wstring DefaultSaveDir()
     } else {
         dir = ExeDir();
     }
-    dir += L"\\Screenshotool";
+    dir += L"\\MinSnap";
     return dir;
 }
 
@@ -101,7 +101,7 @@ static int ActionFromName(const std::wstring& s)
 void LoadSettings()
 {
     g_cfg.saveDir       = L"";
-    g_cfg.nameTemplate  = L"Screenshot_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
+    g_cfg.nameTemplate  = L"MinSnap_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
     g_cfg.afterAction   = ACT_COPY;
     g_cfg.pinAlpha      = 255;
     g_cfg.hotkeyShot    = L"F2";
@@ -109,7 +109,7 @@ void LoadSettings()
     g_cfg.pinTopmost    = true;
     g_cfg.theme         = 0;
 
-    g_iniPath = ExeDir() + L"\\Screenshotool.ini";
+    g_iniPath = ExeDir() + L"\\MinSnap.ini";
 
     std::wstring text = ReadTextFile(g_iniPath);
     if (text.empty()) {
@@ -134,7 +134,7 @@ void LoadSettings()
         std::wstring v = TrimW(line.substr(eq + 1));
 
         if (k == L"save_dir")          g_cfg.saveDir = v;
-        else if (k == L"name_template") g_cfg.nameTemplate = v.empty() ? L"Screenshot_{yyyy}{MM}{dd}_{HH}{mm}{ss}" : v;
+        else if (k == L"name_template") g_cfg.nameTemplate = v.empty() ? L"MinSnap_{yyyy}{MM}{dd}_{HH}{mm}{ss}" : v;
         else if (k == L"after_action")  g_cfg.afterAction = ActionFromName(v);
         else if (k == L"pin_alpha")     g_cfg.pinAlpha = (int)std::wcstol(v.c_str(), nullptr, 10);
         else if (k == L"hotkey_shot")   g_cfg.hotkeyShot = v;
@@ -145,7 +145,7 @@ void LoadSettings()
     }
 
     // 一次性迁移：老 ini 里没人动过的默认 F1 → F2（自己改成别的键位不受影响）
-    // 同时补写 cfg_ver，否则「老 ini + 用户手改回 F1」会每次启动都被掰成 F2
+    // 同时写入 cfg_ver：已迁移的旧 ini 不再被改写 F1→F2
     g_lightTheme = (g_cfg.theme == 1);
     if (g_cfg.pinAlpha < 25)  g_cfg.pinAlpha = 25;
     if (g_cfg.pinAlpha > 255) g_cfg.pinAlpha = 255;
@@ -167,8 +167,8 @@ void LoadSettings()
 void SaveSettings()
 {
     std::wstring out;
-    out += L"# Screenshotool 配置（UTF-8）\n";
-    out += L"# save_dir 留空 = 图片\\Screenshotool\n";
+    out += L"# MinSnap 配置（UTF-8）\n";
+    out += L"# save_dir 留空 = 图片\\MinSnap\n";
     out += L"# after_action: copy | save | pin | none\n";
     out += L"# name_template 可用 {yyyy} {MM} {dd} {HH} {mm} {ss}\n";
     out += L"# hotkey_shot / hotkey_pin 例：F1、Alt+A、Ctrl+Shift+S；留空 = 不注册\n\n";

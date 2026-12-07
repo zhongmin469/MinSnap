@@ -40,7 +40,7 @@ static void MakeGrab(MonitorGrab& g, const RECT& rc)
     }
     SelectObject(g.dc, g.bmp);
 
-    // 离屏双缓冲：大小与屏幕一致，绘制全部落在这里，最后一 blit 上屏
+    // 离屏双缓冲：与屏幕同尺寸，绘制完成后一次 BitBlt 上屏
     g.bufDc  = CreateCompatibleDC(nullptr);
     g.bufBmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &g.bufBits, nullptr, 0);
     if (!g.bufBmp || !g.bufDc) {

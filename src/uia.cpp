@@ -174,7 +174,7 @@ static DWORD WINAPI UiaMain(LPVOID)
         return 0;
     }
 
-    // 预热：第一次跨进程取元素要 60~80ms，先拿桌面空跑一次，免得第一下悬停卡顿
+    // 预热：首次跨进程取元素约 60–80 ms，先对桌面空跑一次，避免首次悬停卡顿
     {
         UiaItem tmp[kMaxUia];
         int tn = 0;

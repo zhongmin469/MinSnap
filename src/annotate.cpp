@@ -1,4 +1,4 @@
-﻿// 标注：图元模型与绘制
+// 标注：图元模型与绘制
 // 几何图元（矩形/椭圆/线/箭头/画笔）走 GDI+ 抗锯齿绘制，斜线与圆弧不再有锯齿；
 // 文字与马赛克仍用 GDI（文字用 ClearType，马赛克是整块像素搬运）。
 #include "app.h"
@@ -30,8 +30,8 @@ int g_arrowStyle = 0;
 static inline POINT ToLocal(POINT v, POINT o) { return POINT{ v.x - o.x, v.y - o.y }; }
 
 // ---------------- GDI+ 小工具 ----------------
-// 覆盖层（工具栏/面板）也用 GDI+ 画，所以启动时统一初始化一次，
-// 这里保留懒初始化作为兜底。
+// GDI+ 初始化：覆盖层与工具栏共用，启动时初始化一次，
+// 初始化失败时退化为懒初始化。
 bool EnsureGdiPlus()
 {
     static bool tried = false;
@@ -51,7 +51,7 @@ using namespace Gdiplus;
 inline Color C(COLORREF c) { return Color(255, GetRValue(c), GetGValue(c), GetBValue(c)); }
 
 // 圆头圆角的抗锯齿画笔。Gdiplus::Pen 的拷贝构造是私有的，
-// 所以用一个派生结构当“工厂返回类型”（C++17 保证返回值直接构造，不拷贝）。
+// 工厂返回派生结构体：C++17 由返回值直接构造，不发生拷贝。
 struct RoundPen : Pen {
     RoundPen(COLORREF c, int w) : Pen(C(c), (REAL)(w < 1 ? 1 : w))
     {
@@ -445,7 +445,7 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
                 for (int y = 0; y < h; ++y) {
                     BYTE* q = px.data() + (size_t)y * w * 4;
                     for (int x = 0; x < w; ++x, q += 4) {
-                        // xorshift32：真随机感颗粒，避免线性哈希产生的斜纹
+                        // xorshift32：打散线性哈希的斜纹，颗粒更自然
                         unsigned hs = 2463534242u ^ (unsigned)(x * 73856093) ^ (unsigned)(y * 19349663);
                         hs ^= hs << 13; hs ^= hs >> 17; hs ^= hs << 5;
                         int j = (int)(hs % 15) - 7;
