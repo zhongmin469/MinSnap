@@ -1,7 +1,4 @@
-// ============================================================
-//  设置窗口（S5）：自绘深色界面 + 两个原生 EDIT（保证中文输入法可用）
-//  620x660 设计尺寸，按 DPI 缩放
-// ============================================================
+// 设置窗口：自绘界面 + 两个原生 EDIT（保证中文输入法可用），620x660 设计尺寸按 DPI 缩放
 #include "app.h"
 #include <windowsx.h>
 #include <shellapi.h>
@@ -12,23 +9,52 @@
 
 static const wchar_t* kCls = L"SSSettingsWnd";
 
-// ---------------- 配色（跟随界面主题，S11.1） ----------------
 struct SwTheme {
     COLORREF bg, panel, panelH, border, text, sub, accent, accDark, field, err,
              track, knob, cardText, saveHover, btnText;
 };
-static const SwTheme kSwDark = {
-    RGB(30, 31, 35),  RGB(38, 40, 45),   RGB(50, 53, 60),  RGB(52, 55, 61),
-    RGB(232, 233, 236), RGB(154, 160, 170), RGB(47, 111, 237), RGB(40, 62, 110),
-    RGB(22, 23, 26),  RGB(240, 96, 96),  RGB(70, 74, 82),  RGB(245, 246, 248),
-    RGB(196, 200, 208), RGB(70, 132, 250), RGB(255, 255, 255)
-};
-static const SwTheme kSwLight = {
-    RGB(247, 248, 250), RGB(255, 255, 255), RGB(240, 242, 246), RGB(213, 216, 222),
-    RGB(32, 35, 42),  RGB(118, 124, 134), RGB(47, 111, 237), RGB(226, 235, 253),
-    RGB(255, 255, 255), RGB(214, 58, 58), RGB(221, 225, 231), RGB(255, 255, 255),
-    RGB(92, 98, 108),  RGB(70, 132, 250), RGB(255, 255, 255)
-};
+
+static SwTheme DarkSwTheme()
+{
+    SwTheme t{};
+    t.bg = RGB(30, 31, 35);
+    t.panel = RGB(38, 40, 45);
+    t.panelH = RGB(50, 53, 60);
+    t.border = RGB(52, 55, 61);
+    t.text = RGB(232, 233, 236);
+    t.sub = RGB(154, 160, 170);
+    t.accent = RGB(47, 111, 237);
+    t.accDark = RGB(40, 62, 110);
+    t.field = RGB(22, 23, 26);
+    t.err = RGB(240, 96, 96);
+    t.track = RGB(70, 74, 82);
+    t.knob = RGB(245, 246, 248);
+    t.cardText = RGB(196, 200, 208);
+    t.saveHover = RGB(70, 132, 250);
+    t.btnText = RGB(255, 255, 255);
+    return t;
+}
+
+static SwTheme LightSwTheme()
+{
+    SwTheme t{};
+    t.bg = RGB(247, 248, 250);
+    t.panel = RGB(255, 255, 255);
+    t.panelH = RGB(240, 242, 246);
+    t.border = RGB(213, 216, 222);
+    t.text = RGB(32, 35, 42);
+    t.sub = RGB(118, 124, 134);
+    t.accent = RGB(47, 111, 237);
+    t.accDark = RGB(226, 235, 253);
+    t.field = RGB(255, 255, 255);
+    t.err = RGB(214, 58, 58);
+    t.track = RGB(221, 225, 231);
+    t.knob = RGB(255, 255, 255);
+    t.cardText = RGB(92, 98, 108);
+    t.saveHover = RGB(70, 132, 250);
+    t.btnText = RGB(255, 255, 255);
+    return t;
+}
 
 enum {
     ID_HOT_SHOT = 100, ID_HOT_PIN,
@@ -41,11 +67,11 @@ enum {
 
 struct Draft {
     std::wstring dir, name, hotShot, hotPin;
-    int  action  = ACT_COPY;
-    int  alpha   = 255;
+    int action = ACT_COPY;
+    int alpha = 255;
     bool topmost = true;
     bool autostart = false;
-    int  theme   = 0;      // 0 深色 / 1 浅色（截图工具栏与面板）
+    int theme = 0;  // 0 深色 / 1 浅色（截图工具栏与面板）
 };
 
 struct Layout {
@@ -56,37 +82,26 @@ struct Layout {
 
 static Draft     d;
 static Layout    L;
-static HWND      g_sw = nullptr, g_edDir = nullptr, g_edName = nullptr;
-static HFONT     g_fTitle = nullptr, g_fUi = nullptr, g_fSmall = nullptr, g_fHint = nullptr;
+static HWND g_sw = nullptr, g_edDir = nullptr, g_edName = nullptr;
+static HFONT g_fTitle = nullptr, g_fUi = nullptr, g_fSmall = nullptr, g_fHint = nullptr;
 static HBRUSH    g_brField = nullptr;
 static WNDPROC   g_oldEditProc = nullptr;
 static float     g_S = 1.0f;
-static int       g_hover = 0;
-static int       g_hotRec = 0;            // 0 无 / 1 截图键 / 2 贴图键
-static bool      g_dragAlpha = false;
+static int g_hover = 0;
+static int g_hotRec = 0;  // 0 无 / 1 截图键 / 2 贴图键
+static bool g_dragAlpha = false;
 static std::wstring g_err;
 
-static const SwTheme& T() { return (d.theme == 1) ? kSwLight : kSwDark; }
+static const SwTheme& T()
+{
+    static const SwTheme dark = DarkSwTheme();
+    static const SwTheme light = LightSwTheme();
+    return d.theme == 1 ? light : dark;
+}
 
-#define COL_BG       (T().bg)
-#define COL_PANEL    (T().panel)
-#define COL_PANEL_H  (T().panelH)
-#define COL_BORDER   (T().border)
-#define COL_TEXT     (T().text)
-#define COL_SUB      (T().sub)
-#define COL_ACCENT   (T().accent)
-#define COL_ACC_DARK (T().accDark)
-#define COL_FIELD    (T().field)
-#define COL_ERR      (T().err)
-#define COL_TRACK    (T().track)
-#define COL_KNOB     (T().knob)
-#define COL_CARD     (T().cardText)
-#define COL_SAVEHOV  (T().saveHover)
-#define COL_BTNTEXT  (T().btnText)
 
 static int P(int v) { return (int)(v * g_S + 0.5f); }
 
-// ---------------- 小工具 ----------------
 static void FillRGB(HDC dc, const RECT& r, COLORREF c)
 {
     HBRUSH b = CreateSolidBrush(c);
@@ -122,34 +137,33 @@ static bool InRect(const RECT& r, POINT p)
     return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
 }
 
-// ---------------- 布局 ----------------
 static void ComputeLayout(int W, int H)
 {
     int x = P(26), r = W - P(26);
 
-    L.hotShot  = { x + P(92), P(114), x + P(242), P(144) };
-    L.hotPin   = { x + P(92), P(154), x + P(242), P(184) };
+    L.hotShot = { x + P(92), P(114), x + P(242), P(144) };
+    L.hotPin = { x + P(92), P(154), x + P(242), P(184) };
 
     for (int i = 0; i < 4; ++i) {
         int lx = x + i * (P(132) + P(12));
         L.act[i] = { lx, P(226), lx + P(132), P(282) };
     }
 
-    L.dirField  = { x + P(92), P(326), x + P(472), P(356) };
-    L.browse    = { x + P(480), P(326), r, P(356) };
+    L.dirField = { x + P(92), P(326), x + P(472), P(356) };
+    L.browse = { x + P(480), P(326), r, P(356) };
     L.nameField = { x + P(92), P(366), x + P(472), P(396) };
-    L.slider    = { x + P(92), P(462), x + P(412), P(500) };
-    L.chkTop    = { x, P(500), x + P(320), P(520) };
-    L.lblTheme  = { x + P(330), P(498), x + P(402), P(522) };
+    L.slider = { x + P(92), P(462), x + P(412), P(500) };
+    L.chkTop = { x, P(500), x + P(320), P(520) };
+    L.lblTheme = { x + P(330), P(498), x + P(402), P(522) };
     L.themeDark = { x + P(406), P(498), x + P(470), P(522) };
     L.themeLight= { x + P(472), P(498), x + P(536), P(522) };
-    L.chkAuto   = { x, P(560), x + P(320), P(580) };
+    L.chkAuto = { x, P(560), x + P(320), P(580) };
 
     int by = H - P(52);
     L.btnDefault = { x, by, x + P(110), by + P(32) };
-    L.btnCancel  = { x + P(392), by, x + P(468), by + P(32) };
-    L.btnSave    = { r - P(88), by, r, by + P(32) };
-    L.btnClose   = { W - P(46), P(16), W - P(16), P(46) };
+    L.btnCancel = { x + P(392), by, x + P(468), by + P(32) };
+    L.btnSave = { r - P(88), by, r, by + P(32) };
+    L.btnClose = { W - P(46), P(16), W - P(16), P(46) };
 }
 
 static int TrackLeft()  { return L.slider.left + P(8); }
@@ -167,23 +181,21 @@ static int XToAlpha(int x)
     double t = (double)(x - TrackLeft()) / span;
     if (t < 0) t = 0;
     if (t > 1) t = 1;
-    int a = 25 + (int)(t * 230 + 0.5);
-    // 吸附到 5 的倍数
+    int a = 25 + (int)(t * 230 + 0.5);  // 吸附到 5 的倍数
     a = 25 + (int)(((a - 25) / 5.0) + 0.5) * 5;
     if (a < 25) a = 25;
     if (a > 255) a = 255;
     return a;
 }
 
-// ---------------- 绘制 ----------------
 static void DrawCheck(HDC dc, const RECT& area, bool on)
 {
     int s = P(15);
     RECT box{ area.left, area.top + (area.bottom - area.top - s) / 2,
               area.left + s, area.top + (area.bottom - area.top - s) / 2 + s };
-    RoundBox(dc, box, P(3), COL_FIELD, on ? COL_ACCENT : COL_BORDER);
+    RoundBox(dc, box, P(3), T().field, on ? T().accent : T().border);
     if (!on) return;
-    HPEN pn = CreatePen(PS_SOLID, P(2), COL_ACCENT);
+    HPEN pn = CreatePen(PS_SOLID, P(2), T().accent);
     HGDIOBJ old = SelectObject(dc, pn);
     int l = box.left, t = box.top, w = box.right - box.left, h = box.bottom - box.top;
     MoveToEx(dc, l + w * 30 / 100, t + h * 55 / 100, nullptr);
@@ -196,12 +208,10 @@ static void DrawCheck(HDC dc, const RECT& area, bool on)
 static void Paint(HDC dc, int W, int H)
 {
     RECT all{ 0, 0, W, H };
-    FillRGB(dc, all, COL_BG);
-
-    // 外框
+    FillRGB(dc, all, T().bg);  // 外框
     {
         HBRUSH br = (HBRUSH)GetStockObject(NULL_BRUSH);
-        HPEN   pn = CreatePen(PS_SOLID, 1, COL_BORDER);
+        HPEN   pn = CreatePen(PS_SOLID, 1, T().border);
         HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pn);
         RoundRect(dc, 0, 0, W, H, P(20), P(20));
         SelectObject(dc, ob); SelectObject(dc, op);
@@ -209,14 +219,12 @@ static void Paint(HDC dc, int W, int H)
     }
 
     int x = P(26), r = W - P(26);
-
     // 标题
-    Text(dc, L"设置", { x, P(16), x + P(240), P(44) }, COL_TEXT, g_fTitle);
-    Text(dc, L"MinSnap", { x, P(46), x + P(240), P(64) }, COL_SUB, g_fSmall);
-
+    Text(dc, L"设置", { x, P(16), x + P(240), P(44) }, T().text, g_fTitle);
+    Text(dc, L"MinSnap", { x, P(46), x + P(240), P(64) }, T().sub, g_fSmall);
     // 关闭按钮
     {
-        COLORREF cc = (g_hover == ID_BTN_CLOSE) ? COL_TEXT : COL_SUB;
+        COLORREF cc = (g_hover == ID_BTN_CLOSE) ? T().text : T().sub;
         HPEN pn = CreatePen(PS_SOLID, P(2), cc);
         HGDIOBJ old = SelectObject(dc, pn);
         int cx = (L.btnClose.left + L.btnClose.right) / 2;
@@ -231,55 +239,51 @@ static void Paint(HDC dc, int W, int H)
     // 分隔线
     {
         RECT line{ P(1), P(76), W - P(1), P(77) };
-        FillRGB(dc, line, COL_BORDER);
+        FillRGB(dc, line, T().border);
     }
 
-    // ---- 快捷键 ----
-    Text(dc, L"快捷键", { x, P(88), x + P(200), P(106) }, COL_SUB, g_fSmall);
+    Text(dc, L"快捷键", { x, P(88), x + P(200), P(106) }, T().sub, g_fSmall);
 
-    Text(dc, L"截图", { x, P(114), x + P(86), P(144) }, COL_TEXT, g_fUi);
+    Text(dc, L"截图", { x, P(114), x + P(86), P(144) }, T().text, g_fUi);
     {
         bool rec = (g_hotRec == 1);
-        RoundBox(dc, L.hotShot, P(6), COL_FIELD, rec ? COL_ACCENT : COL_BORDER);
+        RoundBox(dc, L.hotShot, P(6), T().field, rec ? T().accent : T().border);
         std::wstring t = rec ? L"按下新的组合键…" : (d.hotShot.empty() ? L"未设置" : d.hotShot);
         RECT tr = L.hotShot; tr.left += P(12);
-        Text(dc, t.c_str(), tr, rec ? COL_ACCENT : (d.hotShot.empty() ? COL_SUB : COL_TEXT), g_fUi);
+        Text(dc, t.c_str(), tr, rec ? T().accent : (d.hotShot.empty() ? T().sub : T().text), g_fUi);
     }
-    Text(dc, L"点击可重新录制", { x + P(252), P(114), x + P(420), P(144) }, COL_SUB, g_fHint);
+    Text(dc, L"点击可重新录制", { x + P(252), P(114), x + P(420), P(144) }, T().sub, g_fHint);
 
-    Text(dc, L"贴图剪贴板", { x, P(154), x + P(90), P(184) }, COL_TEXT, g_fUi);
+    Text(dc, L"贴图剪贴板", { x, P(154), x + P(90), P(184) }, T().text, g_fUi);
     {
         bool rec = (g_hotRec == 2);
-        RoundBox(dc, L.hotPin, P(6), COL_FIELD, rec ? COL_ACCENT : COL_BORDER);
+        RoundBox(dc, L.hotPin, P(6), T().field, rec ? T().accent : T().border);
         std::wstring t = rec ? L"按下新的组合键…" : (d.hotPin.empty() ? L"未设置" : d.hotPin);
         RECT tr = L.hotPin; tr.left += P(12);
-        Text(dc, t.c_str(), tr, rec ? COL_ACCENT : (d.hotPin.empty() ? COL_SUB : COL_TEXT), g_fUi);
+        Text(dc, t.c_str(), tr, rec ? T().accent : (d.hotPin.empty() ? T().sub : T().text), g_fUi);
     }
     // 快捷键相关的提示/报错占用右侧空白，不挤按钮
     if (!g_err.empty())
-        Text(dc, g_err.c_str(), { x + P(252), P(154), r, P(184) }, COL_ERR, g_fHint);
+        Text(dc, g_err.c_str(), { x + P(252), P(154), r, P(184) }, T().err, g_fHint);
 
-    // ---- 截图后 ----
-    Text(dc, L"截图后（Enter 的动作）", { x, P(200), x + P(300), P(218) }, COL_SUB, g_fSmall);
+    Text(dc, L"截图后（Enter 的动作）", { x, P(200), x + P(300), P(218) }, T().sub, g_fSmall);
     const wchar_t* cards[4] = { L"复制到剪贴板", L"直接保存文件", L"贴到屏幕上", L"什么都不做" };
     for (int i = 0; i < 4; ++i) {
         bool sel = (d.action == i);
-        COLORREF fill = sel ? COL_ACC_DARK : (g_hover == ID_ACT0 + i ? COL_PANEL_H : COL_PANEL);
-        RoundBox(dc, L.act[i], P(8), fill, sel ? COL_ACCENT : COL_BORDER, sel ? P(2) : 1);
+        COLORREF fill = sel ? T().accDark : (g_hover == ID_ACT0 + i ? T().panelH : T().panel);
+        RoundBox(dc, L.act[i], P(8), fill, sel ? T().accent : T().border, sel ? P(2) : 1);
         RECT tr = L.act[i];
-        Text(dc, cards[i], tr, sel ? COL_TEXT : COL_CARD, g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        Text(dc, cards[i], tr, sel ? T().text : T().cardText, g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
-    // ---- 保存 ----
-    Text(dc, L"保存", { x, P(300), x + P(200), P(318) }, COL_SUB, g_fSmall);
-    Text(dc, L"保存目录", { x, P(326), x + P(88), P(356) }, COL_TEXT, g_fUi);
-    RoundBox(dc, L.dirField, P(6), COL_FIELD, COL_BORDER);
-    RoundBox(dc, L.browse, P(6), g_hover == ID_BROWSE ? COL_PANEL_H : COL_PANEL, COL_BORDER);
-    Text(dc, L"浏览…", L.browse, COL_TEXT, g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    Text(dc, L"保存", { x, P(300), x + P(200), P(318) }, T().sub, g_fSmall);
+    Text(dc, L"保存目录", { x, P(326), x + P(88), P(356) }, T().text, g_fUi);
+    RoundBox(dc, L.dirField, P(6), T().field, T().border);
+    RoundBox(dc, L.browse, P(6), g_hover == ID_BROWSE ? T().panelH : T().panel, T().border);
+    Text(dc, L"浏览…", L.browse, T().text, g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    Text(dc, L"文件名", { x, P(366), x + P(88), P(396) }, COL_TEXT, g_fUi);
-    RoundBox(dc, L.nameField, P(6), COL_FIELD, COL_BORDER);
-
+    Text(dc, L"文件名", { x, P(366), x + P(88), P(396) }, T().text, g_fUi);
+    RoundBox(dc, L.nameField, P(6), T().field, T().border);
     // 变量提示 / 示例
     {
         wchar_t buf[1024] = {};
@@ -291,25 +295,24 @@ static void Paint(HDC dc, int W, int H)
         hint += L".png";
         if (bad) {
             hint = L"文件名不能包含 \\ / : * ? \" < > |，保存时会自动换成下划线";
-            Text(dc, hint.c_str(), { x, P(402), r, P(422) }, COL_ERR, g_fHint);
+            Text(dc, hint.c_str(), { x, P(402), r, P(422) }, T().err, g_fHint);
         } else {
-            Text(dc, hint.c_str(), { x, P(402), r, P(422) }, COL_SUB, g_fHint);
+            Text(dc, hint.c_str(), { x, P(402), r, P(422) }, T().sub, g_fHint);
         }
     }
 
-    // ---- 贴图 ----
-    Text(dc, L"贴图", { x, P(436), x + P(200), P(454) }, COL_SUB, g_fSmall);
+    Text(dc, L"贴图", { x, P(436), x + P(200), P(454) }, T().sub, g_fSmall);
 
     {
         int cy = (L.slider.top + L.slider.bottom) / 2;
         RECT base{ TrackLeft(), cy - P(2), TrackRight(), cy + P(2) };
-        FillRGB(dc, base, COL_TRACK);
+        FillRGB(dc, base, T().track);
         int kx = AlphaToX(d.alpha);
         RECT fill{ TrackLeft(), cy - P(2), kx, cy + P(2) };
-        FillRGB(dc, fill, COL_ACCENT);
+        FillRGB(dc, fill, T().accent);
 
-        HBRUSH br = CreateSolidBrush(COL_KNOB);
-        HPEN   pn = CreatePen(PS_SOLID, P(2), COL_ACCENT);
+        HBRUSH br = CreateSolidBrush(T().knob);
+        HPEN   pn = CreatePen(PS_SOLID, P(2), T().accent);
         HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pn);
         Ellipse(dc, kx - P(7), cy - P(7), kx + P(7), cy + P(7));
         SelectObject(dc, ob); SelectObject(dc, op);
@@ -318,53 +321,49 @@ static void Paint(HDC dc, int W, int H)
         wchar_t pct[16];
         swprintf_s(pct, L"%d%%", (int)((d.alpha * 100 + 127) / 255));
         Text(dc, pct, { L.slider.right + P(8), L.slider.top, L.slider.right + P(90), L.slider.bottom },
-             COL_TEXT, g_fUi);
+             T().text, g_fUi);
         Text(dc, L"默认不透明度", { x, L.slider.top, L.slider.left - P(4), L.slider.bottom },
-             COL_TEXT, g_fUi);
+             T().text, g_fUi);
     }
 
     DrawCheck(dc, L.chkTop, d.topmost);
     {
         RECT tr = L.chkTop; tr.left += P(24);
-        Text(dc, L"贴图窗口始终置顶", tr, COL_TEXT, g_fUi);
+        Text(dc, L"贴图窗口始终置顶", tr, T().text, g_fUi);
     }
 
-    // ---- 界面主题（影响截图时的工具栏 / 面板 / 提示） ----
-    Text(dc, L"界面主题", L.lblTheme, COL_TEXT, g_fUi);
+    Text(dc, L"界面主题", L.lblTheme, T().text, g_fUi);
     {
         bool dark = (d.theme == 0);
-        RoundBox(dc, L.themeDark, P(6), dark ? COL_ACC_DARK : (g_hover == ID_THEME_DARK ? COL_PANEL_H : COL_PANEL),
-                 dark ? COL_ACCENT : COL_BORDER, dark ? P(2) : 1);
-        Text(dc, L"深色", L.themeDark, dark ? COL_TEXT : COL_SUB, g_fSmall,
+        RoundBox(dc, L.themeDark, P(6), dark ? T().accDark : (g_hover == ID_THEME_DARK ? T().panelH : T().panel),
+                 dark ? T().accent : T().border, dark ? P(2) : 1);
+        Text(dc, L"深色", L.themeDark, dark ? T().text : T().sub, g_fSmall,
              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        RoundBox(dc, L.themeLight, P(6), !dark ? COL_ACC_DARK : (g_hover == ID_THEME_LIGHT ? COL_PANEL_H : COL_PANEL),
-                 !dark ? COL_ACCENT : COL_BORDER, !dark ? P(2) : 1);
-        Text(dc, L"浅色", L.themeLight, !dark ? COL_TEXT : COL_SUB, g_fSmall,
+        RoundBox(dc, L.themeLight, P(6), !dark ? T().accDark : (g_hover == ID_THEME_LIGHT ? T().panelH : T().panel),
+                 !dark ? T().accent : T().border, !dark ? P(2) : 1);
+        Text(dc, L"浅色", L.themeLight, !dark ? T().text : T().sub, g_fSmall,
              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
-    // ---- 通用 ----
-    Text(dc, L"通用", { x, P(534), x + P(200), P(552) }, COL_SUB, g_fSmall);
+    Text(dc, L"通用", { x, P(534), x + P(200), P(552) }, T().sub, g_fSmall);
     DrawCheck(dc, L.chkAuto, d.autostart);
     {
         RECT tr = L.chkAuto; tr.left += P(24);
-        Text(dc, L"开机自启", tr, COL_TEXT, g_fUi);
+        Text(dc, L"开机自启", tr, T().text, g_fUi);
     }
 
-    // ---- 按钮 ----
-    Text(dc, L"恢复默认", L.btnDefault, g_hover == ID_BTN_DEFAULT ? COL_TEXT : COL_SUB, g_fSmall);
+    Text(dc, L"恢复默认", L.btnDefault, g_hover == ID_BTN_DEFAULT ? T().text : T().sub, g_fSmall);
 
-    RoundBox(dc, L.btnCancel, P(6), g_hover == ID_BTN_CANCEL ? COL_PANEL_H : COL_PANEL, COL_BORDER);
-    Text(dc, L"取消", L.btnCancel, COL_TEXT, g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    RoundBox(dc, L.btnCancel, P(6), g_hover == ID_BTN_CANCEL ? T().panelH : T().panel, T().border);
+    Text(dc, L"取消", L.btnCancel, T().text, g_fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    RoundBox(dc, L.btnSave, P(6), g_hover == ID_BTN_SAVE ? COL_SAVEHOV : COL_ACCENT, COL_ACCENT);
+    RoundBox(dc, L.btnSave, P(6), g_hover == ID_BTN_SAVE ? T().saveHover : T().accent, T().accent);
     {
         HFONT f = g_fUi;
-        Text(dc, L"保存", L.btnSave, COL_BTNTEXT, f, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        Text(dc, L"保存", L.btnSave, T().btnText, f, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
-// ---------------- 交互 ----------------
 static int HitTest(POINT p)
 {
     if (InRect(L.btnClose, p)) return ID_BTN_CLOSE;
@@ -455,7 +454,6 @@ static bool PickFolder(HWND owner, std::wstring& out)
         }
     }
     dlg->Release();
-
     // 现代文件夹选择器会把 shell 命名空间栈载进本进程（实测 +11 MB），用完尽量还回去
     CoFreeUnusedLibraries();
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
@@ -465,36 +463,36 @@ static bool PickFolder(HWND owner, std::wstring& out)
 static void LoadDraft()
 {
     g_S = g_S > 0 ? g_S : 1.0f;
-    d.dir       = g_cfg.saveDir.empty() ? DefaultSaveDir() : g_cfg.saveDir;
-    d.name      = g_cfg.nameTemplate;
-    d.hotShot   = g_cfg.hotkeyShot;
-    d.hotPin    = g_cfg.hotkeyPin;
-    d.action    = g_cfg.afterAction;
-    d.alpha     = g_cfg.pinAlpha;
-    d.topmost   = g_cfg.pinTopmost;
+    d.dir = g_cfg.saveDir.empty() ? DefaultSaveDir() : g_cfg.saveDir;
+    d.name = g_cfg.nameTemplate;
+    d.hotShot = g_cfg.hotkeyShot;
+    d.hotPin = g_cfg.hotkeyPin;
+    d.action = g_cfg.afterAction;
+    d.alpha = g_cfg.pinAlpha;
+    d.topmost = g_cfg.pinTopmost;
     d.autostart = IsAutoStartEnabled();
-    d.theme     = g_cfg.theme;
+    d.theme = g_cfg.theme;
     g_hotRec = 0;
     g_err.clear();
 
-    if (g_edDir)  SetWindowTextW(g_edDir, d.dir.c_str());
+    if (g_edDir) SetWindowTextW(g_edDir, d.dir.c_str());
     if (g_edName) SetWindowTextW(g_edName, d.name.c_str());
 }
 
 static void ResetDraft()
 {
-    d.dir       = DefaultSaveDir();
-    d.name      = L"MinSnap_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
-    d.hotShot   = L"F2";
-    d.hotPin    = L"F3";
-    d.action    = ACT_COPY;
-    d.alpha     = 255;
-    d.topmost   = true;
+    d.dir = DefaultSaveDir();
+    d.name = L"MinSnap_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
+    d.hotShot = L"F2";
+    d.hotPin = L"F3";
+    d.action = ACT_COPY;
+    d.alpha = 255;
+    d.topmost = true;
     d.autostart = false;
-    d.theme     = 0;
+    d.theme = 0;
     g_err.clear();
     g_hotRec = 0;
-    if (g_edDir)  SetWindowTextW(g_edDir, d.dir.c_str());
+    if (g_edDir) SetWindowTextW(g_edDir, d.dir.c_str());
     if (g_edName) SetWindowTextW(g_edName, d.name.c_str());
     if (g_sw) RedrawWindow(g_sw, nullptr, nullptr,
                            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
@@ -519,7 +517,7 @@ static void Commit()
     std::wstring oldShot = g_cfg.hotkeyShot, oldPin = g_cfg.hotkeyPin;
     bool hotChanged = (oldShot != d.hotShot) || (oldPin != d.hotPin);
     g_cfg.hotkeyShot = d.hotShot;
-    g_cfg.hotkeyPin  = d.hotPin;
+    g_cfg.hotkeyPin = d.hotPin;
     if (hotChanged) {
         int rc = ApplyHotkeys();
         // 只有「这次改的那个键」被占用才拦下；另一个键本来就被别的程序占着不该挡住保存
@@ -528,7 +526,7 @@ static void Commit()
                   || rc == 3;
         if (block) {
             g_cfg.hotkeyShot = oldShot;
-            g_cfg.hotkeyPin  = oldPin;
+            g_cfg.hotkeyPin = oldPin;
             ApplyHotkeys();
             g_err = rc == 1 ? L"截图快捷键已被别的程序占用，换一个"
                   : rc == 2 ? L"贴图快捷键已被别的程序占用，换一个"
@@ -538,13 +536,13 @@ static void Commit()
         }
     }
 
-    g_cfg.saveDir      = (dir == DefaultSaveDir()) ? L"" : dir;
+    g_cfg.saveDir = (dir == DefaultSaveDir()) ? L"" : dir;
     g_cfg.nameTemplate = name;
-    g_cfg.afterAction  = d.action;
-    g_cfg.pinAlpha     = d.alpha;
-    g_cfg.pinTopmost   = d.topmost;
-    g_cfg.theme        = d.theme;
-    g_lightTheme       = (d.theme == 1);
+    g_cfg.afterAction = d.action;
+    g_cfg.pinAlpha = d.alpha;
+    g_cfg.pinTopmost = d.topmost;
+    g_cfg.theme = d.theme;
+    g_lightTheme = (d.theme == 1);
 
     SaveSettings();
     SetPinsTopmost(d.topmost);
@@ -557,7 +555,6 @@ static void Commit()
     DestroyWindow(g_sw);
 }
 
-// ---------------- EDIT 子类 ----------------
 static LRESULT CALLBACK EditProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     // 进入输入框时退出热键录制态，避免按键被两处同时处理
@@ -578,7 +575,6 @@ static LRESULT CALLBACK EditProc(HWND h, UINT m, WPARAM w, LPARAM l)
     return CallWindowProcW(g_oldEditProc, h, m, w, l);
 }
 
-// ---------------- 窗口过程 ----------------
 static void CreateChildren(HWND hwnd)
 {
     RECT er = L.dirField;
@@ -620,14 +616,14 @@ static void BuildFonts()
                            DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     };
     if (g_fTitle) DeleteObject(g_fTitle);
-    if (g_fUi)    DeleteObject(g_fUi);
+    if (g_fUi) DeleteObject(g_fUi);
     if (g_fSmall) DeleteObject(g_fSmall);
-    if (g_fHint)  DeleteObject(g_fHint);
+    if (g_fHint) DeleteObject(g_fHint);
 
     g_fTitle = mk(18, FW_SEMIBOLD);
-    g_fUi    = mk(13, FW_NORMAL);
+    g_fUi = mk(13, FW_NORMAL);
     g_fSmall = mk(12, FW_NORMAL);
-    g_fHint  = mk(11, FW_NORMAL);
+    g_fHint = mk(11, FW_NORMAL);
 }
 
 // EDIT 子窗底色画刷：主题变化时就地重建，避免沿用旧配色
@@ -635,10 +631,10 @@ static HBRUSH FieldBrush()
 {
     static COLORREF cached = 0;
     static bool hasCache = false;
-    if (!g_brField || !hasCache || cached != COL_FIELD) {
+    if (!g_brField || !hasCache || cached != T().field) {
         if (g_brField) DeleteObject(g_brField);
-        g_brField = CreateSolidBrush(COL_FIELD);
-        cached = COL_FIELD;
+        g_brField = CreateSolidBrush(T().field);
+        cached = T().field;
         hasCache = true;
     }
     return g_brField;
@@ -682,8 +678,8 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)wp;
-        SetTextColor(dc, COL_TEXT);
-        SetBkColor(dc, COL_FIELD);
+        SetTextColor(dc, T().text);
+        SetBkColor(dc, T().field);
         return (LRESULT)FieldBrush();
     }
 
@@ -779,7 +775,7 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case ID_THEME_DARK:
         case ID_THEME_LIGHT:
             d.theme = (id == ID_THEME_LIGHT) ? 1 : 0;
-            RepaintAll(hwnd);     // 本窗口立即预览，保存后才影响截图界面
+            RepaintAll(hwnd);  // 本窗口立即预览，保存后才影响截图界面
             return 0;
         default:
             return 0;
@@ -840,12 +836,12 @@ void OpenSettings()
     static bool clsReady = false;
     if (!clsReady) {
         WNDCLASSEXW wc{ sizeof(wc) };
-        wc.style         = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
-        wc.lpfnWndProc   = SettingsProc;
-        wc.hInstance     = GetModuleHandleW(nullptr);
-        wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
+        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
+        wc.lpfnWndProc = SettingsProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kCls;
-        wc.hIcon         = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+        wc.hIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
                                              GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
                                              LR_SHARED | LR_DEFAULTSIZE);
         if (!RegisterClassExW(&wc)) {

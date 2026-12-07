@@ -1,13 +1,19 @@
 @echo off
-rem ============================================================
-rem  MinSnap build script
-rem  usage: build.cmd           build only
-rem         build.cmd run       build + run in background (tray)
-rem         build.cmd selftest  build + self test (capture -> clipboard -> exit)
-rem  Requires: VS2022 Build Tools (MSVC) + Windows SDK (rc.exe)
-rem ============================================================
+rem 编译 MinSnap，需要 VS2022 Build Tools（MSVC）和 Windows SDK 里的 rc.exe
+rem   build.cmd           编译
+rem   build.cmd run       编译后后台启动
+rem   build.cmd selftest  编译后跑自检
 setlocal enabledelayedexpansion
 
+set "TASK=%~1"
+if not defined TASK goto :build
+if /i "%TASK%"=="run" goto :build
+if /i "%TASK%"=="selftest" goto :build
+echo unknown option: %TASK%
+echo usage: build.cmd [run ^| selftest]
+exit /b 1
+
+:build
 set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VCVARS%" goto :novcvars
 
@@ -16,7 +22,6 @@ if errorlevel 1 goto :vcfail
 
 if not exist build mkdir build
 
-rem ---------- locate rc.exe ----------
 set "RCEXE="
 for /f "delims=" %%I in ('where rc 2^>nul') do if not defined RCEXE set "RCEXE=%%I"
 if defined RCEXE goto :have_rc
@@ -42,8 +47,18 @@ if errorlevel 1 goto :buildfail
 echo [3/3] built: build\MinSnap.exe
 for %%F in (build\MinSnap.exe) do echo size: %%~zF bytes
 
-if /i "%1"=="run"      start "" build\MinSnap.exe
-if /i "%1"=="selftest" build\MinSnap.exe --selftest
+if /i "%TASK%"=="run" goto :run
+if /i "%TASK%"=="selftest" goto :selftest
+echo usage: build.cmd [run ^| selftest]
+goto :ok
+
+:run
+start "" build\MinSnap.exe
+goto :ok
+
+:selftest
+build\MinSnap.exe --selftest
+if errorlevel 1 goto :selftestfail
 goto :ok
 
 :novcvars
@@ -60,6 +75,10 @@ exit /b 1
 
 :buildfail
 echo [ERROR] build failed
+exit /b 1
+
+:selftestfail
+echo [ERROR] selftest failed
 exit /b 1
 
 :ok

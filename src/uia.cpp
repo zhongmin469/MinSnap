@@ -1,18 +1,9 @@
-// ============================================================
-//  UI Automation 元素级命中
-//
-//  HWND 只能识别“子窗口”这一层：任务栏上的每个应用图标、聊天窗口里
-//  的每一块内容，都是应用自己画出来的，在窗口体系里并不存在。
-//  这类区域只有 UI Automation 能给出矩形。
-//
-//  做法：从光标下的顶层窗口起，用 RawViewWalker 逐层挑“包含该点、
-//  面积最小”的子元素，得到一条从粗到细的元素链。整条链跑在工作线程
-//  上（第一次跨进程调用要 60~80ms，之后 1~2ms），界面线程只读快照，
-//  悬停判定不会被卡住。
-// ============================================================
+// UI Automation 元素级命中：任务栏图标、聊天窗口分区这类应用自己画出来的块，
+// 窗口体系里没有矩形，只能从 UIA 拿。工作线程按点取一条"根 → 最细"的元素链，
+// 界面线程读快照，悬停判定不会被跨进程调用卡住。
 #include "app.h"
-// NOMINMAX + WIN32_LEAN_AND_MEAN 下 windows.h 不带 rpcndr.h，
-// 而 uiautomationcore.h 依赖那里的 `interface` 宏，先把 COM 头带上。
+// WIN32_LEAN_AND_MEAN 下 windows.h 不带 rpcndr.h，uiautomationcore.h 依赖那里
+// 的 interface 宏，先把 COM 头带上。
 #include <objbase.h>
 #include <oleauto.h>
 #include <uiautomation.h>
@@ -21,23 +12,22 @@
 
 #pragma comment(lib, "uiautomationcore.lib")
 
-static const int kMaxUia   = 8;    // 一条链最多留几层
-static const int kMaxDepth = 10;   // 最多往下钻几层
-static const int kMaxKids  = 300;  // 单层子元素扫描上限，防止超大列表拖慢
+static const int kMaxUia = 8;  // 一条链最多留几层
+static const int kMaxDepth = 10;  // 最多往下钻几层
+static const int kMaxKids = 300;  // 单层子元素扫描上限，防止超大列表拖慢
 
 static CRITICAL_SECTION g_cs;
-static bool   g_csReady  = false;
-static HANDLE g_thread   = nullptr;
+static bool g_csReady = false;
+static HANDLE g_thread = nullptr;
 static volatile LONG g_run = 0;
-static HWND   g_target   = nullptr;      // 界面线程写入：光标下的顶层窗口
+static HWND g_target = nullptr;  // 界面线程写入：光标下的顶层窗口
 
-static UiaItem g_items[kMaxUia];         // 工作线程写、界面线程读（锁内拷贝）
-static int     g_count = 0;
-static POINT   g_itemsPt{};
-static LONG    g_gen = 0;
-
+static UiaItem g_items[kMaxUia];  // 工作线程写、界面线程读（锁内拷贝）
+static int g_count = 0;
+static POINT g_itemsPt{};
+static LONG g_gen = 0;
 // 工作线程自己的去重状态
-static HWND  g_lastTarget = nullptr;
+static HWND g_lastTarget = nullptr;
 static POINT g_lastPt{ -99999, -99999 };
 
 static const wchar_t* TypeLabel(CONTROLTYPEID t)
@@ -80,8 +70,7 @@ static void CopyLabel(wchar_t* dst, size_t cap, const wchar_t* src)
         if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
         dst[k++] = c;
     }
-    while (k > 0 && dst[k - 1] == L' ') --k;
-    // Chromium / Electron 的元素名常带 "App - " 后缀，只留可读部分
+    while (k > 0 && dst[k - 1] == L' ') --k;  // Chromium / Electron 的元素名常带 "App - " 后缀，只留可读部分
     if (k > 1 && dst[k - 1] == L'-') {
         --k;
         while (k > 0 && dst[k - 1] == L' ') --k;
@@ -143,7 +132,7 @@ static void BuildChain(IUIAutomationTreeWalker* walker, IUIAutomationElement* ro
 
         cur->Release();
         if (!best) break;
-        cur = best;                      // 交接引用，继续往下
+        cur = best;  // 交接引用，继续往下
     }
     cur->Release();
 }
@@ -197,13 +186,13 @@ static DWORD WINAPI UiaMain(LPVOID)
 
             EnterCriticalSection(&g_cs);
             memcpy(g_items, buf, sizeof(buf));
-            g_count   = cnt;
+            g_count = cnt;
             g_itemsPt = p;
             ++g_gen;
             LeaveCriticalSection(&g_cs);
 
             g_lastTarget = t;
-            g_lastPt     = p;
+            g_lastPt = p;
         }
         Sleep(16);
     }
@@ -250,12 +239,11 @@ void UiaStop()
     if (g_csReady) {
         EnterCriticalSection(&g_cs);
         g_target = nullptr;
-        g_count  = 0;
+        g_count = 0;
         LeaveCriticalSection(&g_cs);
     }
     g_lastTarget = nullptr;
     g_lastPt = POINT{ -99999, -99999 };
-
     // 真的把线程收掉：UIA 客户端 + 跨进程对象合起来占 5~6 MB，
     // 托盘常驻期间没理由一直压着。截图开始时再拉起（约 100 ms，和抓屏并行）。
     InterlockedExchange(&g_run, 0);

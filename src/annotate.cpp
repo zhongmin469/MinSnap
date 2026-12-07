@@ -1,16 +1,15 @@
-// 标注：图元模型与绘制
-// 几何图元（矩形/椭圆/线/箭头/画笔）走 GDI+ 抗锯齿绘制，斜线与圆弧不再有锯齿；
-// 文字与马赛克仍用 GDI（文字用 ClearType，马赛克是整块像素搬运）。
+// 标注：图元模型与绘制。几何图元走 GDI+ 抗锯齿，文字和马赛克走 GDI
+// （文字要 ClearType，马赛克是整块像素搬运）。
 #include "app.h"
 #include <algorithm>
 #include <cmath>
+#include <objidl.h>   // WIN32_LEAN_AND_MEAN 下 GDI+ 需要 IStream/IUnknown
+#include <gdiplus.h>
+
+#pragma comment(lib, "gdiplus.lib")
 
 using std::min;
 using std::max;
-
-#include <objidl.h>   // WIN32_LEAN_AND_MEAN 下 GDI+ 需要 IStream/IUnknown
-#include <gdiplus.h>
-#pragma comment(lib, "gdiplus.lib")
 using Gdiplus::REAL;
 
 std::vector<Shape> g_shapes;
@@ -29,7 +28,6 @@ int g_arrowStyle = 0;
 
 static inline POINT ToLocal(POINT v, POINT o) { return POINT{ v.x - o.x, v.y - o.y }; }
 
-// ---------------- GDI+ 小工具 ----------------
 // GDI+ 初始化：覆盖层与工具栏共用，启动时初始化一次，
 // 初始化失败时退化为懒初始化。
 bool EnsureGdiPlus()
@@ -72,7 +70,6 @@ struct Canvas {
 
 } // namespace aa
 
-// ---------------- 字体 ----------------
 // 文本可用字体（第一个是默认）
 static const wchar_t* kFontFaces[] = {
     L"Microsoft YaHei UI", L"宋体", L"楷体", L"Consolas", L"黑体"
@@ -92,7 +89,6 @@ HFONT TextFont(int px, int face)
     if (px < 8) px = 8;
     if (face < 0 || face >= FontFaceCount()) face = 0;
     for (auto& e : cache) if (e.f && e.px == px && e.face == face) return e.f;
-
     // 找到空槽；满了就复用最后一个（先删旧的）
     Entry* slot = nullptr;
     for (auto& e : cache) if (!e.f) { slot = &e; break; }
@@ -100,7 +96,7 @@ HFONT TextFont(int px, int face)
         slot = &cache[23];
         DeleteObject(slot->f);
     }
-    slot->px   = px;
+    slot->px = px;
     slot->face = face;
     slot->f = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                           DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -159,9 +155,9 @@ void DrawTextInkCentered(HDC hdc, const wchar_t* s, int fontPx, bool bold,
 static RECT Normalize(POINT a, POINT b)
 {
     RECT r{};
-    r.left   = std::min(a.x, b.x);
-    r.top    = std::min(a.y, b.y);
-    r.right  = std::max(a.x, b.x);
+    r.left = std::min(a.x, b.x);
+    r.top = std::min(a.y, b.y);
+    r.right = std::max(a.x, b.x);
     r.bottom = std::max(a.y, b.y);
     return r;
 }
@@ -169,8 +165,6 @@ static RECT Normalize(POINT a, POINT b)
 // 当前可用的 GDI+ 裁剪区（本地坐标）；覆盖层把标注裁在选区内
 static RECT g_clipLocal{};
 static bool g_clipValid = false;
-
-// ---------------- 箭头 ----------------
 // 4 种风格：0 实心（鼠标指针那种） 1 细线 V 2 圆点 3 燕尾
 void DrawArrowShape(HDC hdc, POINT a, POINT b, int width, COLORREF col, int style)
 {
@@ -183,12 +177,12 @@ void DrawArrowShape(HDC hdc, POINT a, POINT b, int width, COLORREF col, int styl
     double px = -uy, py = ux;
 
     int w = width < 1 ? 1 : width;
-    double head = 12.0 + w * 2.2;                 // 头长随线宽长
-    double maxHead = len * 0.72;                  // 很短的箭头别让头盖住整根杆
+    double head = 12.0 + w * 2.2;  // 头长随线宽长
+    double maxHead = len * 0.72;  // 很短的箭头别让头盖住整根杆
     if (head > maxHead) head = maxHead;
     if (head < 6.0) head = 6.0;
 
-    double bx = b.x - ux * head, by = b.y - uy * head;   // 头根部
+    double bx = b.x - ux * head, by = b.y - uy * head;  // 头根部
     double halfW = head * 0.44;
 
     aa::Canvas cv(hdc);
@@ -339,18 +333,17 @@ static void QuantizeBlocks(std::vector<BYTE>& px, int w, int h, int B)
 // 冻结的屏幕像素在一次截图会话内不变，所以「矩形 + 风格 + 强度」都没变时结果完全一致，
 // 缓存上一次的成品像素直接贴回去（单槽，多标注时最坏退化成重算，不会涨内存）。
 struct MosaicMemo {
-    RECT key{};          // 去夹取之前的原始矩形，缓存键
-    RECT rect{};         // 实际生效矩形（GrabRegionBits 夹到屏幕内的结果），用于贴图定位
-    int  style = -1;
-    int  width = -1;
+    RECT key{};  // 去夹取之前的原始矩形，缓存键
+    RECT rect{};  // 实际生效矩形（GrabRegionBits 夹到屏幕内的结果），用于贴图定位
+    int style = -1;
+    int width = -1;
     std::vector<BYTE> px;
-    int  w = 0, h = 0;
+    int w = 0, h = 0;
     bool ok = false;
 } g_mosaicMemo;
-
 // 缓存命中统计：下次 OpenOverlay 时把上一次会话的数据写进日志，用来盯性能回归
-static int    g_memoBuilds = 0;
-static int    g_memoHits = 0;
+static int g_memoBuilds = 0;
+static int g_memoHits = 0;
 static double g_memoBuildMs = 0.0;
 
 void ResetShapeMemo()
@@ -391,10 +384,18 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
         }
         auto pen = aa::MakePen(s.color, s.width);
 
-        if (s.type == T_RECT) {
-            cv.g.DrawRectangle(&pen, (REAL)a.x, (REAL)a.y, (REAL)(b.x - a.x), (REAL)(b.y - a.y));
-        } else if (s.type == T_ELLIPSE) {
-            cv.g.DrawEllipse(&pen, (REAL)a.x, (REAL)a.y, (REAL)(b.x - a.x), (REAL)(b.y - a.y));
+        if (s.type == T_RECT || s.type == T_ELLIPSE) {
+            // GDI+ 的 DrawRectangle/DrawEllipse 遇到负的宽高什么都不画，
+            // 所以先归一化成左上角 + 正宽高，否则只有「左上往右下」拉才看得见形状。
+            int x0 = a.x < b.x ? a.x : b.x;
+            int y0 = a.y < b.y ? a.y : b.y;
+            int x1 = a.x < b.x ? b.x : a.x;
+            int y1 = a.y < b.y ? b.y : a.y;
+            if (s.type == T_RECT) {
+                cv.g.DrawRectangle(&pen, (REAL)x0, (REAL)y0, (REAL)(x1 - x0), (REAL)(y1 - y0));
+            } else {
+                cv.g.DrawEllipse(&pen, (REAL)x0, (REAL)y0, (REAL)(x1 - x0), (REAL)(y1 - y0));
+            }
         } else if (s.type == T_LINE) {
             cv.g.DrawLine(&pen, (REAL)a.x, (REAL)a.y, (REAL)b.x, (REAL)b.y);
         } else {
@@ -417,7 +418,7 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
         RECT key = Normalize(s.a, s.b);
         if (key.right <= key.left || key.bottom <= key.top) break;
 
-        RECT r = key;                                  // GrabRegionBits 会把 r 夹到屏幕内
+        RECT r = key;  // GrabRegionBits 会把 r 夹到屏幕内
         bool hit = g_mosaicMemo.ok && g_mosaicMemo.style == s.style &&
                    g_mosaicMemo.width == s.width && EqualRect(&g_mosaicMemo.key, &key);
         if (!hit) {
@@ -501,7 +502,7 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
         wchar_t num[8]{};
         swprintf_s(num, L"%d", s.style < 1 ? 1 : s.style);
         int digits = (s.style >= 100) ? 3 : (s.style >= 10 ? 2 : 1);
-        float k = (digits == 1) ? 0.60f : (digits == 2 ? 0.50f : 0.42f);   // 位数多了自动缩，别顶出圆外
+        float k = (digits == 1) ? 0.60f : (digits == 2 ? 0.50f : 0.42f);  // 位数多了自动缩，别顶出圆外
         int fs = (int)(D * k + 0.5f);
         RECT nb{ (LONG)(x + 0.5f), (LONG)(y + 0.5f), (LONG)(x + d + 0.5f), (LONG)(y + d + 0.5f) };
         DrawTextInkCentered(hdc, num, fs, true, nb, RGB(255, 255, 255),
@@ -510,9 +511,8 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
     }
     case T_TEXT: {
         if (!s.text.empty()) {
-            RECT box = Normalize(s.a, s.b);          // a/b 即文本框左上 / 右下
+            RECT box = Normalize(s.a, s.b);  // a/b 即文本框左上 / 右下
             RECT tr{ a.x, a.y, a.x + (box.right - box.left), a.y + (box.bottom - box.top) };
-
             // 底色：CLR_NONE 表示透明，直接漏出下面的截图
             if (s.bg != CLR_NONE) {
                 HBRUSH bgb = CreateSolidBrush(s.bg);
@@ -542,6 +542,11 @@ void RenumberSteps()
     for (auto& s : g_shapes) if (s.type == T_STEP) s.style = ++n;
 }
 
+// 正在被输入框编辑的那条文字层：旧内容由 EDIT 自己显示，这里跳过，
+// 否则删字 / 改字时下面还留着一份旧文字，看起来像“删不掉”
+extern HWND g_edit;
+extern int g_editShape;
+
 void DrawShapes(HDC hdc, POINT origin, const RECT* clipLocal)
 {
     g_clipValid = (clipLocal != nullptr);
@@ -553,7 +558,10 @@ void DrawShapes(HDC hdc, POINT origin, const RECT* clipLocal)
         for (auto& s : g_shapes) if (s.type == T_STEP) last = s.style;
         g_pending.style = last + 1;
     }
-    for (auto& s : g_shapes) DrawShape(hdc, s, origin);
+    for (int i = 0; i < (int)g_shapes.size(); ++i) {
+        if (g_edit && i == g_editShape) continue;
+        DrawShape(hdc, g_shapes[i], origin);
+    }
     if (g_pendingActive) DrawShape(hdc, g_pending, origin);
 
     g_clipValid = false;

@@ -9,15 +9,16 @@ static std::vector<HWND> g_pins;
 
 struct PinData {
     HBITMAP bmp = nullptr;
-    HDC     dc  = nullptr;
-    void*   bits = nullptr;
-    int     w = 0, h = 0;
-    double  scale = 1.0;
-    BYTE    alpha = 255;
+    HDC dc = nullptr;
+    void* bits = nullptr;
+    int w = 0;
+    int h = 0;
+    double scale = 1.0;
+    BYTE alpha = 255;
 };
 
 static POINT g_dragFrom{};
-static RECT  g_dragRect{};
+static RECT g_dragRect{};
 
 int PinCount() { return (int)g_pins.size(); }
 
@@ -44,7 +45,7 @@ static LRESULT CALLBACK WheelHookProc(int code, WPARAM wp, LPARAM lp)
             PinData* p = (PinData*)GetWindowLongPtrW(h, GWLP_USERDATA);
             if (p) {
                 ZoomPin(h, p, GET_WHEEL_DELTA_WPARAM(ms->mouseData));
-                return 1;   // 吞掉，避免同时滚动下层窗口
+                return 1;  // 吞掉，避免同时滚动下层窗口
             }
         }
     }
@@ -61,11 +62,6 @@ static void UpdateHook()
         g_wheelHook = nullptr;
         LogF("wheel hook removed");
     }
-}
-
-static void ApplyAlpha(HWND hwnd, PinData* p)
-{
-    SetLayeredWindowAttributes(hwnd, 0, p->alpha, LWA_ALPHA);
 }
 
 static void ResizeToScale(HWND hwnd, PinData* p, bool keepCenter)
@@ -86,23 +82,20 @@ static void ResizeToScale(HWND hwnd, PinData* p, bool keepCenter)
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+static void PinSetAlpha(HWND hwnd, PinData* p, BYTE a)
+{
+    p->alpha = a;
+    SetLayeredWindowAttributes(hwnd, 0, p->alpha, LWA_ALPHA);
+}
+
 static void PinCopy(HWND hwnd, PinData* p)
 {
     CopyBitsToClipboard(p->bits, p->w, p->h, hwnd);
     LogF("pin copy %dx%d", p->w, p->h);
 }
 
-static void PinSave(PinData* p)
-{
-    bool ok = SaveBitsAs(p->bits, p->w, p->h);
-    LogF("pin save %s", ok ? "ok" : "cancel/fail");
-}
-
-static void PinSetAlpha(HWND hwnd, PinData* p, BYTE a)
-{
-    p->alpha = a;
-    ApplyAlpha(hwnd, p);
-}
+// 不透明度四档，菜单 ID 11..14 依次对应
+static const BYTE kAlphaSteps[4] = { 255, 191, 128, 64 };
 
 static void ShowPinMenu(HWND hwnd, PinData* p)
 {
@@ -112,11 +105,13 @@ static void ShowPinMenu(HWND hwnd, PinData* p)
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     HMENU sub = CreatePopupMenu();
-    AppendMenuW(sub, MF_STRING, 11, L"100%");
-    AppendMenuW(sub, MF_STRING, 12, L"75%");
-    AppendMenuW(sub, MF_STRING, 13, L"50%");
-    AppendMenuW(sub, MF_STRING, 14, L"25%");
-    CheckMenuRadioItem(sub, 11, 14, p->alpha == 255 ? 11 : p->alpha == 191 ? 12 : p->alpha == 128 ? 13 : 14, MF_BYCOMMAND);
+    static const wchar_t* kAlphaLabels[4] = { L"100%", L"75%", L"50%", L"25%" };
+    int cur = 0;
+    for (int i = 0; i < 4; ++i) {
+        AppendMenuW(sub, MF_STRING, 11 + i, kAlphaLabels[i]);
+        if (p->alpha == kAlphaSteps[i]) cur = i;
+    }
+    CheckMenuRadioItem(sub, 11, 14, 11 + cur, MF_BYCOMMAND);
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)sub, L"不透明度");
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -131,16 +126,10 @@ static void ShowPinMenu(HWND hwnd, PinData* p)
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
 
-    switch (cmd) {
-    case 1:  PinCopy(hwnd, p); break;
-    case 2:  PinSave(p); break;
-    case 11: PinSetAlpha(hwnd, p, 255); break;
-    case 12: PinSetAlpha(hwnd, p, 191); break;
-    case 13: PinSetAlpha(hwnd, p, 128); break;
-    case 14: PinSetAlpha(hwnd, p, 64);  break;
-    case 21: DestroyWindow(hwnd); break;
-    default: break;
-    }
+    if (cmd == 1) PinCopy(hwnd, p);
+    else if (cmd == 2) LogF("pin save %s", SaveBitsAs(p->bits, p->w, p->h) ? "ok" : "cancel/fail");
+    else if (cmd >= 11 && cmd <= 14) PinSetAlpha(hwnd, p, kAlphaSteps[cmd - 11]);
+    else if (cmd == 21) DestroyWindow(hwnd);
 }
 
 static LRESULT CALLBACK PinProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -245,10 +234,10 @@ static void EnsurePinClass()
     done = true;
 
     WNDCLASSEXW wc{ sizeof(wc) };
-    wc.style         = CS_DBLCLKS;
-    wc.lpfnWndProc   = PinProc;
-    wc.hInstance     = GetModuleHandleW(nullptr);
-    wc.hCursor       = LoadCursorW(nullptr, IDC_SIZEALL);
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = PinProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, IDC_SIZEALL);
     wc.lpszClassName = kPinClass;
     RegisterClassExW(&wc);
 }
@@ -259,12 +248,12 @@ static bool CreatePinWindow(HBITMAP bmp, void* bits, int w, int h, int x, int y)
     if (!bmp || w <= 0 || h <= 0) return false;
 
     PinData* p = new PinData();
-    p->bmp  = bmp;
+    p->bmp = bmp;
     p->bits = bits;
-    p->w    = w;
-    p->h    = h;
+    p->w = w;
+    p->h = h;
     p->alpha = (BYTE)g_cfg.pinAlpha;
-    p->dc   = CreateCompatibleDC(nullptr);
+    p->dc = CreateCompatibleDC(nullptr);
     SelectObject(p->dc, bmp);
 
     HWND hwnd = CreateWindowExW((g_cfg.pinTopmost ? WS_EX_TOPMOST : 0) | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
@@ -279,7 +268,7 @@ static bool CreatePinWindow(HBITMAP bmp, void* bits, int w, int h, int x, int y)
     }
 
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)p);
-    ApplyAlpha(hwnd, p);
+    SetLayeredWindowAttributes(hwnd, 0, p->alpha, LWA_ALPHA);
 
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     UpdateWindow(hwnd);
@@ -316,11 +305,11 @@ static HBITMAP DibFromClipboard(int& w, int& h, void** outBits)
             if ((bpp == 24 || bpp == 32) && bw > 0 && bh > 0 && bw <= 16384 && bh <= 16384) {
                 const BYTE* src = (const BYTE*)bih + bih->biSize;
                 BITMAPINFO bi{};
-                bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-                bi.bmiHeader.biWidth       = bw;
-                bi.bmiHeader.biHeight      = -bh;
-                bi.bmiHeader.biPlanes      = 1;
-                bi.bmiHeader.biBitCount    = 32;
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = bw;
+                bi.bmiHeader.biHeight = -bh;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
                 bi.bmiHeader.biCompression = BI_RGB;
 
                 void* dstBits = nullptr;
@@ -329,24 +318,16 @@ static HBITMAP DibFromClipboard(int& w, int& h, void** outBits)
                 ReleaseDC(nullptr, screen);
 
                 if (dib && dstBits) {
+                    int sbpp = bpp / 8;
                     int sstride = ((bw * bpp + 31) / 32) * 4;
                     for (int y = 0; y < bh; ++y) {
                         const BYTE* s = src + (SIZE_T)(bih->biHeight > 0 ? (bh - 1 - y) : y) * sstride;
                         BYTE* d = (BYTE*)dstBits + (SIZE_T)y * bw * 4;
-                        if (bpp == 32) {
-                            for (int x = 0; x < bw; ++x) {
-                                d[x * 4 + 0] = s[x * 4 + 0];
-                                d[x * 4 + 1] = s[x * 4 + 1];
-                                d[x * 4 + 2] = s[x * 4 + 2];
-                                d[x * 4 + 3] = 255;
-                            }
-                        } else {
-                            for (int x = 0; x < bw; ++x) {
-                                d[x * 4 + 0] = s[x * 3 + 0];
-                                d[x * 4 + 1] = s[x * 3 + 1];
-                                d[x * 4 + 2] = s[x * 3 + 2];
-                                d[x * 4 + 3] = 255;
-                            }
+                        for (int x = 0; x < bw; ++x, s += sbpp, d += 4) {
+                            d[0] = s[0];
+                            d[1] = s[1];
+                            d[2] = s[2];
+                            d[3] = 255;
                         }
                     }
                     out = dib;
@@ -387,7 +368,7 @@ bool PinFromClipboard()
     RECT vr{};
     if (GetSystemMetrics(SM_CMONITORS) > 0) {
         vr.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        vr.top  = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        vr.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
         vr.right = vr.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
         vr.bottom = vr.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
         if (x < vr.left) x = vr.left + 8;

@@ -18,18 +18,18 @@ static BOOL CALLBACK EnumProc(HMONITOR hmon, HDC, LPRECT, LPARAM lp)
 static void MakeGrab(MonitorGrab& g, const RECT& rc)
 {
     g.rect = rc;
-    g.w    = rc.right - rc.left;
-    g.h    = rc.bottom - rc.top;
+    g.w = rc.right - rc.left;
+    g.h = rc.bottom - rc.top;
     if (g.w <= 0 || g.h <= 0) return;
 
     g.dc = CreateCompatibleDC(nullptr);
 
     BITMAPINFO bi{};
-    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth       = g.w;
-    bi.bmiHeader.biHeight      = -g.h;
-    bi.bmiHeader.biPlanes      = 1;
-    bi.bmiHeader.biBitCount    = 32;
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = g.w;
+    bi.bmiHeader.biHeight = -g.h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
 
     g.bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &g.bits, nullptr, 0);
@@ -39,9 +39,8 @@ static void MakeGrab(MonitorGrab& g, const RECT& rc)
         return;
     }
     SelectObject(g.dc, g.bmp);
-
     // 离屏双缓冲：与屏幕同尺寸，绘制完成后一次 BitBlt 上屏
-    g.bufDc  = CreateCompatibleDC(nullptr);
+    g.bufDc = CreateCompatibleDC(nullptr);
     g.bufBmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &g.bufBits, nullptr, 0);
     if (!g.bufBmp || !g.bufDc) {
         if (g.bufDc) { DeleteDC(g.bufDc); g.bufDc = nullptr; }
@@ -91,9 +90,9 @@ bool CaptureAllMonitors()
     }
     ReleaseDC(nullptr, screen);
 
-    g_vrect.left   = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    g_vrect.top    = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    g_vrect.right  = g_vrect.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    g_vrect.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    g_vrect.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    g_vrect.right = g_vrect.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
     g_vrect.bottom = g_vrect.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
     return true;
 }
@@ -162,9 +161,9 @@ bool GrabRegionBits(RECT& v, std::vector<BYTE>& out, int& w, int& h)
     if (idx < 0 || !g_mons[idx].bits) return false;
     const MonitorGrab& m = g_mons[idx];
     RECT r = v;
-    if (r.left < m.rect.left)     r.left = m.rect.left;
-    if (r.top < m.rect.top)       r.top = m.rect.top;
-    if (r.right > m.rect.right)   r.right = m.rect.right;
+    if (r.left < m.rect.left) r.left = m.rect.left;
+    if (r.top < m.rect.top) r.top = m.rect.top;
+    if (r.right > m.rect.right) r.right = m.rect.right;
     if (r.bottom > m.rect.bottom) r.bottom = m.rect.bottom;
     w = r.right - r.left;
     h = r.bottom - r.top;

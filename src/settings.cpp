@@ -93,21 +93,21 @@ static const wchar_t* ActionName(int a)
 static int ActionFromName(const std::wstring& s)
 {
     if (s == L"save") return ACT_SAVE;
-    if (s == L"pin")  return ACT_PIN;
+    if (s == L"pin") return ACT_PIN;
     if (s == L"none") return ACT_CLOSE;
     return ACT_COPY;
 }
 
 void LoadSettings()
 {
-    g_cfg.saveDir       = L"";
-    g_cfg.nameTemplate  = L"MinSnap_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
-    g_cfg.afterAction   = ACT_COPY;
-    g_cfg.pinAlpha      = 255;
-    g_cfg.hotkeyShot    = L"F2";
-    g_cfg.hotkeyPin     = L"F3";
-    g_cfg.pinTopmost    = true;
-    g_cfg.theme         = 0;
+    g_cfg.saveDir = L"";
+    g_cfg.nameTemplate = L"MinSnap_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
+    g_cfg.afterAction = ACT_COPY;
+    g_cfg.pinAlpha = 255;
+    g_cfg.hotkeyShot = L"F2";
+    g_cfg.hotkeyPin = L"F3";
+    g_cfg.pinTopmost = true;
+    g_cfg.theme = 0;
 
     g_iniPath = ExeDir() + L"\\MinSnap.ini";
 
@@ -117,7 +117,7 @@ void LoadSettings()
         return;
     }
 
-    bool cfgVer = false;        // ini 是否已经被新版写过（用于一次性迁移）
+    bool cfgVer = false;  // ini 是否已经被新版写过（用于一次性迁移）
 
     size_t pos = 0;
     while (pos <= text.size()) {
@@ -133,21 +133,21 @@ void LoadSettings()
         std::wstring k = TrimW(line.substr(0, eq));
         std::wstring v = TrimW(line.substr(eq + 1));
 
-        if (k == L"save_dir")          g_cfg.saveDir = v;
+        if (k == L"save_dir") g_cfg.saveDir = v;
         else if (k == L"name_template") g_cfg.nameTemplate = v.empty() ? L"MinSnap_{yyyy}{MM}{dd}_{HH}{mm}{ss}" : v;
-        else if (k == L"after_action")  g_cfg.afterAction = ActionFromName(v);
-        else if (k == L"pin_alpha")     g_cfg.pinAlpha = (int)std::wcstol(v.c_str(), nullptr, 10);
-        else if (k == L"hotkey_shot")   g_cfg.hotkeyShot = v;
-        else if (k == L"hotkey_pin")    g_cfg.hotkeyPin = v;
-        else if (k == L"pin_topmost")   g_cfg.pinTopmost = (v != L"0" && v != L"false");
-        else if (k == L"theme")         g_cfg.theme = (v == L"light") ? 1 : 0;
-        else if (k == L"cfg_ver")       cfgVer = true;
+        else if (k == L"after_action") g_cfg.afterAction = ActionFromName(v);
+        else if (k == L"pin_alpha") g_cfg.pinAlpha = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"hotkey_shot") g_cfg.hotkeyShot = v;
+        else if (k == L"hotkey_pin") g_cfg.hotkeyPin = v;
+        else if (k == L"pin_topmost") g_cfg.pinTopmost = (v != L"0" && v != L"false");
+        else if (k == L"theme") g_cfg.theme = (v == L"light") ? 1 : 0;
+        else if (k == L"cfg_ver") cfgVer = true;
     }
 
     // 一次性迁移：老 ini 里没人动过的默认 F1 → F2（自己改成别的键位不受影响）
     // 同时写入 cfg_ver：已迁移的旧 ini 不再被改写 F1→F2
     g_lightTheme = (g_cfg.theme == 1);
-    if (g_cfg.pinAlpha < 25)  g_cfg.pinAlpha = 25;
+    if (g_cfg.pinAlpha < 25) g_cfg.pinAlpha = 25;
     if (g_cfg.pinAlpha > 255) g_cfg.pinAlpha = 255;
 
     if (!cfgVer) {
@@ -189,7 +189,6 @@ void SaveSettings()
     LogF("settings saved: %s", ok ? "ok" : "FAILED");
 }
 
-// ---------------- 快捷键字符串 ----------------
 struct KeyName { const wchar_t* name; UINT vk; };
 
 static const KeyName kKeyNames[] = {
@@ -232,7 +231,7 @@ static std::wstring TokenFromVk(UINT vk)
 bool ParseHotkey(const std::wstring& s, UINT& mods, UINT& vk)
 {
     mods = 0; vk = 0;
-    if (TrimW(s).empty()) return true;              // 空 = 禁用
+    if (TrimW(s).empty()) return true;  // 空 = 禁用
 
     UINT m = 0, key = 0;
     size_t pos = 0;
@@ -245,9 +244,9 @@ bool ParseHotkey(const std::wstring& s, UINT& mods, UINT& vk)
         std::wstring low = tok;
         for (auto& c : low) c = (wchar_t)towlower(c);
         if (low == L"ctrl" || low == L"control") { m |= MOD_CONTROL; continue; }
-        if (low == L"alt" || low == L"menu")     { m |= MOD_ALT;     continue; }
-        if (low == L"shift")                     { m |= MOD_SHIFT;   continue; }
-        if (low == L"win" || low == L"super")    { m |= MOD_WIN;     continue; }
+        if (low == L"alt" || low == L"menu") { m |= MOD_ALT;     continue; }
+        if (low == L"shift") { m |= MOD_SHIFT;   continue; }
+        if (low == L"win" || low == L"super") { m |= MOD_WIN;     continue; }
 
         UINT k = VkFromToken(tok);
         if (!k) return false;
@@ -263,9 +262,9 @@ std::wstring FormatHotkey(UINT mods, UINT vk)
     if (!vk) return L"";
     std::wstring out;
     if (mods & MOD_CONTROL) out += L"Ctrl+";
-    if (mods & MOD_ALT)     out += L"Alt+";
-    if (mods & MOD_SHIFT)   out += L"Shift+";
-    if (mods & MOD_WIN)     out += L"Win+";
+    if (mods & MOD_ALT) out += L"Alt+";
+    if (mods & MOD_SHIFT) out += L"Shift+";
+    if (mods & MOD_WIN) out += L"Win+";
     out += TokenFromVk(vk);
     return out;
 }
@@ -297,7 +296,6 @@ std::wstring ExpandNameTemplate(const std::wstring& tpl)
         else out += c;
     }
     if (inTok) out += L"{" + tok;
-
     // 文件名里不能出现的字符一律换成下划线
     for (auto& c : out) {
         if (c == L'\\' || c == L'/' || c == L':' || c == L'*' || c == L'?' ||
