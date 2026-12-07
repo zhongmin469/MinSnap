@@ -104,7 +104,7 @@ void LoadSettings()
     g_cfg.nameTemplate  = L"Screenshot_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
     g_cfg.afterAction   = ACT_COPY;
     g_cfg.pinAlpha      = 255;
-    g_cfg.hotkeyShot    = L"F1";
+    g_cfg.hotkeyShot    = L"F2";
     g_cfg.hotkeyPin     = L"F3";
     g_cfg.pinTopmost    = true;
     g_cfg.theme         = 0;
@@ -116,6 +116,8 @@ void LoadSettings()
         LogF("settings: no ini, using defaults");
         return;
     }
+
+    bool cfgVer = false;        // ini 是否已经被新版写过（用于一次性迁移）
 
     size_t pos = 0;
     while (pos <= text.size()) {
@@ -139,12 +141,21 @@ void LoadSettings()
         else if (k == L"hotkey_pin")    g_cfg.hotkeyPin = v;
         else if (k == L"pin_topmost")   g_cfg.pinTopmost = (v != L"0" && v != L"false");
         else if (k == L"theme")         g_cfg.theme = (v == L"light") ? 1 : 0;
+        else if (k == L"cfg_ver")       cfgVer = true;
     }
 
+    // 一次性迁移：老 ini 里没人动过的默认 F1 → F2（自己改成别的键位不受影响）
+    // 同时补写 cfg_ver，否则「老 ini + 用户手改回 F1」会每次启动都被掰成 F2
     g_lightTheme = (g_cfg.theme == 1);
-
     if (g_cfg.pinAlpha < 25)  g_cfg.pinAlpha = 25;
     if (g_cfg.pinAlpha > 255) g_cfg.pinAlpha = 255;
+
+    if (!cfgVer) {
+        bool flip = (g_cfg.hotkeyShot == L"F1");
+        if (flip) g_cfg.hotkeyShot = L"F2";
+        SaveSettings();
+        LogF("settings: migrate cfg_ver=2%s", flip ? ", hotkey_shot F1 -> F2" : "");
+    }
 
     LogF("settings: dir=%ls action=%ls alpha=%d hot=%ls/%ls topmost=%d theme=%ls",
          g_cfg.saveDir.empty() ? L"(default)" : g_cfg.saveDir.c_str(),
@@ -172,6 +183,7 @@ void SaveSettings()
     out += L"hotkey_pin=" + g_cfg.hotkeyPin + L"\n";
     out += std::wstring(L"pin_topmost=") + (g_cfg.pinTopmost ? L"1" : L"0") + L"\n";
     out += std::wstring(L"theme=") + (g_cfg.theme ? L"light" : L"dark") + L"\n";
+    out += L"cfg_ver=2\n";
 
     bool ok = WriteTextFile(g_iniPath, out);
     LogF("settings saved: %s", ok ? "ok" : "FAILED");

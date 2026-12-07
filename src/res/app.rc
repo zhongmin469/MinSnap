@@ -27,7 +27,7 @@ BEGIN
             VALUE "ProductName", "Screenshotool"
             VALUE "ProductVersion", "1.0.0.0"
             VALUE "LegalCopyright", "MIT License"
-            VALUE "Comments", "F1 capture / F3 pin clipboard"
+            VALUE "Comments", "F2 capture / F3 pin clipboard"
         END
     END
     BLOCK "VarFileInfo"

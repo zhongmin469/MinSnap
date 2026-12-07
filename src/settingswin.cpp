@@ -485,7 +485,7 @@ static void ResetDraft()
 {
     d.dir       = DefaultSaveDir();
     d.name      = L"Screenshot_{yyyy}{MM}{dd}_{HH}{mm}{ss}";
-    d.hotShot   = L"F1";
+    d.hotShot   = L"F2";
     d.hotPin    = L"F3";
     d.action    = ACT_COPY;
     d.alpha     = 255;
@@ -522,7 +522,11 @@ static void Commit()
     g_cfg.hotkeyPin  = d.hotPin;
     if (hotChanged) {
         int rc = ApplyHotkeys();
-        if (rc) {
+        // 只有「这次改的那个键」被占用才拦下；另一个键本来就被别的程序占着不该挡住保存
+        bool block = (rc == 1 && d.hotShot != oldShot)
+                  || (rc == 2 && d.hotPin  != oldPin)
+                  || rc == 3;
+        if (block) {
             g_cfg.hotkeyShot = oldShot;
             g_cfg.hotkeyPin  = oldPin;
             ApplyHotkeys();

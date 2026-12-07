@@ -78,6 +78,18 @@ static void GdiPlusBegin(Gdiplus::Graphics& g)
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
 }
+
+// 圆角窗口：GDI+ 只填充圆角路径内部，路径之外那几个像素从来没被画过，
+// 浅色主题下就露出四个黑角。给窗口设一个同样的圆角 region，角上直接透出桌面。
+static void ApplyRoundRegion(HWND hwnd, int radius)
+{
+    RECT rc{};
+    if (!GetClientRect(hwnd, &rc)) return;
+    if (rc.right <= 2 || rc.bottom <= 2) return;
+    HRGN rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, radius * 2, radius * 2);
+    if (!rgn) return;
+    SetWindowRgn(hwnd, rgn, TRUE);    // 成功时 system 接管这个 region
+}
 static const wchar_t* kOverlayClass = L"SSOverlayWnd";
 static const wchar_t* kToolbarClass = L"SSToolbarWnd";
 
@@ -89,6 +101,12 @@ static int   g_dragMode = 0;          // 0 none 1 新建 2 移动 3 缩放 4 绘
 static int   g_dragHandle = -1;
 static POINT g_dragStart{};
 static RECT  g_selStart{};
+
+// 边缘吸附命中的参考线（虚拟坐标），绘制时画一条高亮细线做反馈
+static bool  g_snapV  = false;
+static int   g_snapVX = 0;
+static bool  g_snapH  = false;
+static int   g_snapHY = 0;
 
 static int   g_hoverBtn = -1;
 static bool  g_tracking = false;
@@ -161,6 +179,71 @@ static POINT ClampPoint(POINT p)
     p.x = std::max(g_vrect.left, std::min(p.x, g_vrect.right - 1));
     p.y = std::max(g_vrect.top, std::min(p.y, g_vrect.bottom - 1));
     return p;
+}
+
+// ---------------- 拖拽时的边缘吸附 ----------------
+// 吸附源是冻结位图上的真实边界（见 snap.cpp），所以浏览器、任意软件、
+// 自绘控件、圆角对话框都能吸；按住 Alt 临时关掉。
+static const int SNAP_TOL = 10;      // 离边 10px 内开始吸
+
+static void ClearSnapGuides()
+{
+    g_snapV = false;
+    g_snapH = false;
+}
+
+static POINT SnapDragPoint(POINT p, bool allowX, bool allowY)
+{
+    ClearSnapGuides();
+    if (GetKeyState(VK_MENU) & 0x8000) return p;
+
+    POINT q = p;
+    bool gotX = false, gotY = false;
+    SnapPointEdges(p, SNAP_TOL, allowX, allowY, q, gotX, gotY);
+    if (gotX) { g_snapV = true; g_snapVX = q.x; }
+    if (gotY) { g_snapH = true; g_snapHY = q.y; }
+    return q;
+}
+
+// 拖动整个选区时：让最近的一条边贴上画面上的边界线（整体位移，不改尺寸）
+static void SnapMoveRect(RECT& r)
+{
+    ClearSnapGuides();
+    if (GetKeyState(VK_MENU) & 0x8000) return;
+
+    int yc = (r.top + r.bottom) / 2;
+    int xc = (r.left + r.right) / 2;
+    int v = 0;
+
+    int bestDx = 0, bestAx = SNAP_TOL + 1, edgeX = 0;
+    if (SnapEdgeX(r.left, yc, SNAP_TOL, v)) {
+        int d = v - r.left;
+        if (abs(d) < bestAx) { bestAx = abs(d); bestDx = d; edgeX = v; }
+    }
+    if (SnapEdgeX(r.right, yc, SNAP_TOL, v)) {
+        int d = v - r.right;
+        if (abs(d) < bestAx) { bestAx = abs(d); bestDx = d; edgeX = v; }
+    }
+    if (bestAx <= SNAP_TOL) {
+        OffsetRect(&r, bestDx, 0);
+        g_snapV = true;
+        g_snapVX = edgeX;
+    }
+
+    int bestDy = 0, bestAy = SNAP_TOL + 1, edgeY = 0;
+    if (SnapEdgeY(r.top, xc, SNAP_TOL, v)) {
+        int d = v - r.top;
+        if (abs(d) < bestAy) { bestAy = abs(d); bestDy = d; edgeY = v; }
+    }
+    if (SnapEdgeY(r.bottom, xc, SNAP_TOL, v)) {
+        int d = v - r.bottom;
+        if (abs(d) < bestAy) { bestAy = abs(d); bestDy = d; edgeY = v; }
+    }
+    if (bestAy <= SNAP_TOL) {
+        OffsetRect(&r, 0, bestDy);
+        g_snapH = true;
+        g_snapHY = edgeY;
+    }
 }
 
 // ---------------- 遮罩 ----------------
@@ -275,6 +358,33 @@ static void DrawFrame(HDC hdc, RECT r, bool handles)
     }
 
     SelectObject(hdc, oldBrush);
+    SelectObject(hdc, oldPen);
+    DeleteObject(pen);
+}
+
+// 吸附参考线：吸到哪条边就在那儿亮一条品红细线，一眼能看出"贴上了"
+static void DrawSnapGuides(HDC hdc, RECT ls, POINT org)
+{
+    if (!g_snapV && !g_snapH) return;
+
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 64, 158));
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+
+    if (g_snapV) {
+        int x = g_snapVX - org.x;
+        if (x > ls.left - 2 && x < ls.right + 2) {
+            MoveToEx(hdc, x, ls.top, nullptr);
+            LineTo(hdc, x, ls.bottom);
+        }
+    }
+    if (g_snapH) {
+        int y = g_snapHY - org.y;
+        if (y > ls.top - 2 && y < ls.bottom + 2) {
+            MoveToEx(hdc, ls.left, y, nullptr);
+            LineTo(hdc, ls.right, y);
+        }
+    }
+
     SelectObject(hdc, oldPen);
     DeleteObject(pen);
 }
@@ -1285,10 +1395,12 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
     {
         Gdiplus::Graphics g(hdc);
         GdiPlusBegin(g);
+        Gdiplus::SolidBrush bg(ToC(Th().panelBg));
+        // 先把整块填满：即使 region 没设上，四角也是面板色而不是黑的
+        g.FillRectangle(&bg, (REAL)0, (REAL)0, (REAL)rc.right, (REAL)rc.bottom);
         Gdiplus::RectF r(0.5f, 0.5f, (REAL)rc.right - 1.0f, (REAL)rc.bottom - 1.0f);
         Gdiplus::GraphicsPath p;
         RoundPath(p, r, 8.0f);
-        Gdiplus::SolidBrush bg(ToC(Th().panelBg));
         g.FillPath(&bg, &p);
         Gdiplus::Pen pen(ToC(Th().panelBorder), 1.0f);
         g.DrawPath(&pen, &p);
@@ -1724,6 +1836,14 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND:
         return 1;
 
+    case WM_SIZE: {
+        ApplyRoundRegion(hwnd, 8);      // 颜色面板圆角半径 8
+        return 0;
+    }
+    case WM_CREATE:
+        ApplyRoundRegion(hwnd, 8);
+        return 0;
+
     case WM_CTLCOLOREDIT: {
         // 字号输入框跟着深色面板走，别露出一块系统白底
         HDC hdc = (HDC)wp;
@@ -2054,6 +2174,7 @@ static void DrawOverlay(HWND hwnd, HDC hdc, int idx)
     RestoreDC(hdc, saved);
 
     DrawFrame(hdc, ls, g_dragMode == 0);
+    DrawSnapGuides(hdc, ls, POINT{ m.rect.left, m.rect.top });
 
     // 文本框编辑态描边（EDIT 内缩 2px，边框落在父窗口上）
     if (g_edit && g_editIdx == idx) {
@@ -2525,7 +2646,14 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         SetFocus(hwnd);
         g_activeOverlay = hwnd;
-        SetCapture(hwnd);
+        // 只有真正开始拖动时才捕获鼠标。“点一下就完成”的动作（步骤序号、
+        // 点已有文字图层再编辑）如果也捕获，WM_LBUTTONUP 会因为 g_dragMode==0
+        // 提前 return，捕获永远不释放 —— 之后所有鼠标消息都被吞到覆盖层上，
+        // 工具栏就再也点不动了。
+        auto beginDrag = [hwnd](int mode) {
+            g_dragMode = mode;
+            SetCapture(hwnd);
+        };
         POINT p;
         GetCursorPos(&p);
         p = ClampPoint(p);
@@ -2533,8 +2661,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (!g_hasSel) {
             g_pressHover     = g_haveHover;
             g_pressHoverRect = g_hoverRect;
-            g_dragMode = 1;
-            SetCapture(hwnd);
+            beginDrag(1);
             g_dragStart = p;
             g_sel = ClampRect(RECT{ p.x, p.y, p.x + 2, p.y + 2 });
             g_hasSel = true;
@@ -2543,7 +2670,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             // 移动工具：整体平移选区连同所有标注
             bool inSel = PtInRect(&g_sel, p) != 0;
             if (inSel || HitHandle(g_sel, p) >= 0) {
-                g_dragMode   = 6;
+                beginDrag(6);
                 g_dragStart  = p;
                 g_selSnap    = g_sel;
                 g_shapesSnap = g_shapes;
@@ -2552,7 +2679,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int h = HitHandle(g_sel, p);
             if (h >= 0 && !(GetKeyState(VK_CONTROL) & 0x8000)) {
                 // 工具激活时，边框 / 四角拖拽仍然是调整选区
-                g_dragMode = 3;
+                beginDrag(3);
                 g_dragHandle = h;
             } else if (PtInRect(&g_sel, p)) {
                 // Ctrl + 左键：选中并拖动单个已有标注（再点一次切换到下层的对象）
@@ -2570,7 +2697,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     }
                     if (pick >= 0) {
                         g_moveIdx    = pick;
-                        g_dragMode   = 7;
+                        beginDrag(7);
                         g_dragStart  = p;
                         g_shapesSnap = g_shapes;
                         LogF("layer pick %d/%d", pick + 1, (int)g_shapes.size());
@@ -2607,7 +2734,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         return 0;
                     }
                     // 文本：按下后拖出文本框，松手才进输入
-                    g_dragMode = 5;
+                    beginDrag(5);
                     g_pending.type   = T_TEXT;
                     g_pending.a      = p;
                     g_pending.b      = p;
@@ -2617,7 +2744,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     g_pending.pts.clear();
                     g_pendingActive  = true;
                 } else {
-                    g_dragMode = 4;
+                    beginDrag(4);
                     g_pending.type  = g_tool;
                     g_pending.a     = p;
                     g_pending.b     = p;
@@ -2630,21 +2757,21 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     g_pendingActive = true;
                 }
             } else {
-                g_dragMode = 1;
+                beginDrag(1);
                 g_dragStart = p;
                 g_sel = RECT{ p.x, p.y, p.x + 1, p.y + 1 };
             }
         } else {
             int h = HitHandle(g_sel, p);
             if (h >= 0) {
-                g_dragMode = 3;
+                beginDrag(3);
                 g_dragHandle = h;
             } else if (PtInRect(&g_sel, p)) {
-                g_dragMode = 2;
+                beginDrag(2);
                 g_dragStart = p;
                 g_selStart = g_sel;
             } else {
-                g_dragMode = 1;
+                beginDrag(1);
                 g_dragStart = p;
                 g_sel = RECT{ p.x, p.y, p.x + 1, p.y + 1 };
             }
@@ -2658,11 +2785,13 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GetCursorPos(&p);
 
         if (g_dragMode == 1) {
-            RECT r = Normalize(g_dragStart, p);
+            POINT q = SnapDragPoint(ClampPoint(p), true, true);
+            RECT r = Normalize(g_dragStart, q);
             g_sel = ClampRect(r);
             if (g_sel.right - g_sel.left < 2) g_sel.right = g_sel.left + 2;
             if (g_sel.bottom - g_sel.top < 2) g_sel.bottom = g_sel.top + 2;
             RefreshOverlays();
+            UpdateToolbar();
         } else if (g_dragMode == 2) {
             int dx = p.x - g_dragStart.x;
             int dy = p.y - g_dragStart.y;
@@ -2672,11 +2801,18 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (r.top < g_vrect.top) OffsetRect(&r, 0, g_vrect.top - r.top);
             if (r.right > g_vrect.right) OffsetRect(&r, g_vrect.right - r.right, 0);
             if (r.bottom > g_vrect.bottom) OffsetRect(&r, 0, g_vrect.bottom - r.bottom);
+            SnapMoveRect(r);                    // 整块移动时贴着画面上的边
             g_sel = r;
             RefreshOverlays();
+            UpdateToolbar();
         } else if (g_dragMode == 3) {
-            ApplyResize(ClampPoint(p));
+            // 只吸"正在动的那几条边"：竖边拖只改 x，横边拖只改 y，四角两边都吸
+            int hh = g_dragHandle;
+            bool moveX = (hh == 0 || hh == 2 || hh == 3 || hh == 4 || hh == 6 || hh == 7);
+            bool moveY = (hh == 0 || hh == 1 || hh == 2 || hh == 4 || hh == 5 || hh == 6);
+            ApplyResize(SnapDragPoint(ClampPoint(p), moveX, moveY));
             RefreshOverlays();
+            UpdateToolbar();
         } else if (g_dragMode == 4) {
             POINT q = ClampPoint(p);
             if (g_pending.type == T_PEN) {
@@ -2695,10 +2831,16 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (r.top < g_vrect.top)     { dy += g_vrect.top - r.top;    OffsetRect(&r, 0, g_vrect.top - r.top); }
             if (r.right > g_vrect.right) { dx -= r.right - g_vrect.right; OffsetRect(&r, g_vrect.right - r.right, 0); }
             if (r.bottom > g_vrect.bottom) { dy -= r.bottom - g_vrect.bottom; OffsetRect(&r, 0, g_vrect.bottom - r.bottom); }
+            // 吸附可能微调整块位置：位移量要跟着重算，标注才不会跟选区脱开
+            int oldLeft = r.left, oldTop = r.top;
+            SnapMoveRect(r);
+            dx += r.left - oldLeft;
+            dy += r.top - oldTop;
             g_sel = r;
             g_shapes = g_shapesSnap;
             for (auto& s : g_shapes) OffsetShape(s, dx, dy);
             RefreshOverlays();
+            UpdateToolbar();
         } else if (g_dragMode == 7) {
             if (g_moveIdx >= 0 && g_moveIdx < (int)g_shapesSnap.size() && g_moveIdx < (int)g_shapes.size()) {
                 Shape s = g_shapesSnap[g_moveIdx];
@@ -2728,13 +2870,19 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_LBUTTONUP: {
-        if (!g_dragMode) return 0;
+        if (!g_dragMode) {
+            // 兜底：任何路径下都不该留着悬空的鼠标捕获
+            if (GetCapture() == hwnd) ReleaseCapture();
+            return 0;
+        }
         ReleaseCapture();
         POINT p;
         GetCursorPos(&p);
 
         if (g_dragMode == 1) {
-            RECT r = ClampRect(Normalize(g_dragStart, p));
+            // 松手这一下也要吸：否则最后一步的坐标会把拖拽中的吸附结果覆盖掉
+            POINT q = SnapDragPoint(ClampPoint(p), true, true);
+            RECT r = ClampRect(Normalize(g_dragStart, q));
             if (r.right - r.left < 4 || r.bottom - r.top < 4) {
                 if (g_pressHover) {
                     g_sel = ClampRect(g_pressHoverRect);   // 单击 → 采纳窗口
@@ -2786,8 +2934,12 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
 
+        LogF("sel %ld,%ld %ldx%ld%s", g_sel.left, g_sel.top,
+             g_sel.right - g_sel.left, g_sel.bottom - g_sel.top,
+             (g_snapV || g_snapH) ? " snap" : "");
         g_dragMode = 0;
         g_dragHandle = -1;
+        ClearSnapGuides();
         RefreshOverlays();
         UpdateToolbar();
         return 0;
@@ -3140,11 +3292,13 @@ static void PaintToolbar(HDC hdc, const RECT& rc)
     {
         Gdiplus::Graphics g(hdc);
         GdiPlusBegin(g);
+        Gdiplus::SolidBrush bg(ToC(Th().barBg));
+        // 整块先填满：圆角外侧的像素也有人画，不会再是黑的
+        g.FillRectangle(&bg, (REAL)0, (REAL)0, (REAL)rc.right, (REAL)rc.bottom);
         Gdiplus::RectF r((REAL)rc.left + 0.5f, (REAL)rc.top + 0.5f,
                          (REAL)rc.right - rc.left - 1.0f, (REAL)rc.bottom - rc.top - 1.0f);
         Gdiplus::GraphicsPath p;
         RoundPath(p, r, 9.0f);
-        Gdiplus::SolidBrush bg(ToC(Th().barBg));
         g.FillPath(&bg, &p);
         Gdiplus::Pen pen(ToC(Th().barBorder), 1.0f);
         g.DrawPath(&pen, &p);
@@ -3219,6 +3373,15 @@ static LRESULT CALLBACK TipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_CREATE || msg == WM_SIZE) {
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        if (rc.right > 2 && rc.bottom > 2) {
+            HRGN rgn = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, 5, 5);
+            if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
+        }
+        return 0;
+    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -3346,6 +3509,14 @@ static LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_ERASEBKGND:
         return 1;
+
+    case WM_SIZE: {
+        ApplyRoundRegion(hwnd, 9);      // 工具栏圆角半径 9
+        return 0;
+    }
+    case WM_CREATE:
+        ApplyRoundRegion(hwnd, 9);
+        return 0;
 
     case WM_MOUSEMOVE: {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
@@ -3514,6 +3685,9 @@ void UpdateToolbar()
         return;
     }
 
+    // 从零拉新选区时不追光标：工具栏在松手后才出来，拖的时候不抢画面
+    if (g_dragMode == 1 && !(g_toolbar && IsWindowVisible(g_toolbar))) return;
+
     HideFontList();
     EnsureClasses();
     if (!g_toolbar) {
@@ -3539,13 +3713,12 @@ void UpdateToolbar()
     if (x < mr.left) x = mr.left + 8;
     if (x + w > mr.right) x = mr.right - w - 8;
 
-    // 工具栏常显：拖动选区 / 画标注时也不隐藏，但窗口原地不动，
-    // 位置没变就不重设窗口、不重绘 —— 否则每帧搬一次 TOPMOST 窗口就是"闪"
+    // 工具栏常显：拖动选区 / 缩放 / 整体移动时跟着选区走（不再原地不动），
+    // 位置没变就不重设窗口、不重绘，避免多余的重画
     RECT cur{};
     bool shown = IsWindowVisible(g_toolbar) != FALSE && GetWindowRect(g_toolbar, &cur) != FALSE;
     bool moved = !shown || cur.left != x || cur.top != y ||
                  cur.right - cur.left != w || cur.bottom - cur.top != h;
-    if (g_dragMode != 0 && shown) moved = false;
     if (moved) {
         SetWindowPos(g_toolbar, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(g_toolbar, nullptr, FALSE);
@@ -3576,7 +3749,6 @@ void UpdateToolbar()
             bool cshown = IsWindowVisible(g_colorbar) != FALSE && GetWindowRect(g_colorbar, &cc) != FALSE;
             bool cmoved = !cshown || cc.left != cx || cc.top != cy ||
                           cc.right - cc.left != cw || cc.bottom - cc.top != ch;
-            if (g_dragMode != 0 && cshown) cmoved = false;
             if (cmoved) {
                 SetWindowPos(g_colorbar, HWND_TOP, cx, cy, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 InvalidateRect(g_colorbar, nullptr, FALSE);

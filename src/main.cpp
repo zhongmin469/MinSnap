@@ -121,21 +121,27 @@ int ApplyHotkeys()
     if (!ParseHotkey(g_cfg.hotkeyShot, sm, sv)) return 3;
     if (!ParseHotkey(g_cfg.hotkeyPin,  pm, pv)) return 3;
 
+    // 两个键各自独立注册：一个被占用不影响另一个（否则贴图键冲突会把截图键一起注销，
+    // 表现成「按截图键完全没反应」）。
+    int rc = 0;
     if (sv) {
-        if (!RegisterHotKey(g_msgWnd, HOTKEY_SHOT, sm | MOD_NOREPEAT, sv)) return 1;
-        g_hkShotOk = true; g_hkShotMods = sm; g_hkShotVk = sv;
+        if (RegisterHotKey(g_msgWnd, HOTKEY_SHOT, sm | MOD_NOREPEAT, sv)) {
+            g_hkShotOk = true; g_hkShotMods = sm; g_hkShotVk = sv;
+        } else {
+            rc = 1;
+        }
     }
     if (pv) {
-        if (!RegisterHotKey(g_msgWnd, HOTKEY_PIN, pm | MOD_NOREPEAT, pv)) {
-            UnregisterHotkeys();
-            return 2;
+        if (RegisterHotKey(g_msgWnd, HOTKEY_PIN, pm | MOD_NOREPEAT, pv)) {
+            g_hkPinOk = true; g_hkPinMods = pm; g_hkPinVk = pv;
+        } else if (!rc) {
+            rc = 2;
         }
-        g_hkPinOk = true; g_hkPinMods = pm; g_hkPinVk = pv;
     }
-    LogF("hotkeys: shot=[%ls] %s  pin=[%ls] %s",
+    LogF("hotkeys: shot=[%ls] %s  pin=[%ls] %s  rc=%d",
          g_cfg.hotkeyShot.c_str(), g_hkShotOk ? "ok" : "off",
-         g_cfg.hotkeyPin.c_str(),  g_hkPinOk  ? "ok" : "off");
-    return 0;
+         g_cfg.hotkeyPin.c_str(),  g_hkPinOk  ? "ok" : "off", rc);
+    return rc;
 }
 
 static void ShowBalloon(const wchar_t* title, const wchar_t* text, DWORD flags)

@@ -133,7 +133,7 @@ struct Settings {
     std::wstring nameTemplate;   // {yyyy}{MM}{dd}{HH}{mm}{ss}
     int          afterAction = ACT_COPY;
     int          pinAlpha    = 255;
-    std::wstring hotkeyShot  = L"F1";   // 空 = 不注册
+    std::wstring hotkeyShot  = L"F2";   // 空 = 不注册（2026-12-07 起默认 F2）
     std::wstring hotkeyPin   = L"F3";
     bool         pinTopmost  = true;
     int          theme       = 0;       // 0 深色 / 1 浅色（截图工具栏与面板）
@@ -175,6 +175,13 @@ void FreeMonitors();
 COLORREF SamplePixel(POINT v, bool* ok = nullptr);
 bool GrabRegionBits(RECT& v, std::vector<BYTE>& out, int& w, int& h);  // 冻结屏幕矩形区 -> BGRA（v 会被夹到单屏）
 int  MonitorIndexAt(POINT v);
+
+// ---------------- 像素级边缘吸附 ----------------
+// 在冻结画面上找真实边界线：浏览器分栏、自绘控件、圆角对话框都适用
+bool SnapEdgeX(int x, int yCenter, int tol, int& outX);   // 竖直边（改 x）
+bool SnapEdgeY(int y, int xCenter, int tol, int& outY);   // 水平边（改 y）
+void SnapPointEdges(POINT p, int tol, bool allowX, bool allowY,
+                    POINT& out, bool& gotX, bool& gotY);
 
 // ---------------- 标注 ----------------
 void DrawShape(HDC hdc, const Shape& s, POINT origin);
