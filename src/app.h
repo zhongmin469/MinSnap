@@ -77,7 +77,7 @@ struct Shape {
 
 // 步骤序号圆标：直径随线宽档联动（w1→20, w3→24, w5→28, w9→36）
 inline constexpr int StepDiameter(int w) { return 18 + w * 2; }
-inline constexpr COLORREF STEP_RED = RGB(214, 48, 49);   // 红底
+inline constexpr COLORREF STEP_RED = RGB(230, 0, 18);    // 大红色红底
 
 // ---------------- 全局状态 ----------------
 extern std::vector<MonitorGrab> g_mons;
@@ -194,6 +194,13 @@ void RenumberSteps();   // 步骤序号按图层顺序从 1 连续重排（删�
 HFONT TextFont(int px, int face = 0);   // 按字号/字体取或建字体（带缓存）
 const wchar_t* FontFaceName(int face); // 字体下标 -> 字体名
 int  FontFaceCount();
+
+// 按字形墨迹居中绘制（GDI+ 路径填充）：圆标里的数字、字号框里的数字都靠它，
+// 比 DrawText/DrawString 的“行高居中”准，也没有 ClearType 彩色毛边
+void DrawTextInkCentered(HDC hdc, const wchar_t* s, int fontPx, bool bold,
+                         const RECT& box, COLORREF color,
+                         const wchar_t* face = L"Microsoft YaHei UI",
+                         const RECT* clip = nullptr);   // clip 用本地坐标，可空
 
 // ---------------- 导出 ----------------
 HBITMAP ComposeSelection(RECT sel, int& w, int& h, void** bits);

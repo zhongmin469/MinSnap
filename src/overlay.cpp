@@ -709,8 +709,11 @@ static const int FONT_W = 110;                           // 字体下拉按钮
 static const int SPIN_EDIT = 36, SPIN_BTNW = 16;         // 字号：数字 + 右侧上下箭头
 
 static bool g_cbarOpen = true;       // 点工具展开、再点收起
-static HWND g_editSize = nullptr;    // 字号输入框（色板子窗口）
-static bool g_sizeGuard = false;
+// 字号数字自绘（不用原生 EDIT：EDIT 是顶对齐的，怎么摆都偏上，还带系统白底）
+static wchar_t g_sizeBuf[8] = L"";   // 正在输入的内容
+static bool    g_sizeTyping = false; // 是否处于输入态
+static bool    g_sizeFresh  = false; // 刚点进来，第一个数字直接替换原值
+static bool    g_sizeGuard = false;
 
 static const UINT TIP_TIMER = 11;    // 悬停提示计时（工具栏 / 色板 / 取色器共用）
 static const UINT HOVER_TIMER = 12;  // 悬停判定轮询（等 UIA 结果回来后再精修一次）
@@ -1579,6 +1582,27 @@ static void PaintColorbar(HWND hwnd, HDC hdc)
         int bx = box.left + SPIN_EDIT + SPIN_BTNW / 2;
         tri(bx, (box.top + midY) / 2, true);
         tri(bx, (midY + box.bottom) / 2, false);
+
+        // 数字：自绘 + 墨迹居中（原生 EDIT 是顶对齐的，怎么摆都偏上）
+        wchar_t numBuf[8]{};
+        if (g_sizeTyping) wcsncpy_s(numBuf, g_sizeBuf, _TRUNCATE);
+        else              swprintf_s(numBuf, L"%d", g_fontH);
+        RECT nb{ box.left + 1, box.top, box.left + SPIN_EDIT - 1, box.bottom };
+        DrawTextInkCentered(hdc, numBuf, 14, false, nb, Th().text);
+        if (g_sizeTyping) {
+            // 输入态：数字右侧一根 1px 光标，位置按当前内容宽度算
+            HDC dc = hdc;
+            HGDIOBJ of = SelectObject(dc, TextFont(14, g_fontFace));
+            SIZE sz{};
+            GetTextExtentPoint32W(dc, numBuf, (int)wcslen(numBuf), &sz);
+            SelectObject(dc, of);
+            int cxr = (nb.left + nb.right) / 2 + sz.cx / 2 + 2;
+            int cyr = (nb.top + nb.bottom) / 2;
+            Gdiplus::Graphics gc(dc);
+            GdiPlusBegin(gc);
+            Gdiplus::SolidBrush cb(ToC(Th().text));
+            gc.FillRectangle(&cb, (REAL)cxr, (REAL)cyr - 6.5f, 1.0f, 13.0f);
+        }
     }
 }
 
@@ -1590,14 +1614,47 @@ static void ApplyFontSize()
         InvalidateRect(g_edit, nullptr, TRUE);
         SetFocus(g_edit);
     }
-    if (g_editSize && IsWindow(g_editSize)) {
-        wchar_t buf[16];
-        swprintf_s(buf, L"%d", g_fontH);
-        g_sizeGuard = true;
-        SetWindowTextW(g_editSize, buf);
-        g_sizeGuard = false;
+    if (g_colorbar) InvalidateRect(g_colorbar, nullptr, FALSE);
+}
+
+// 输入态里改了数字：合法就立刻套到当前文字上（和以前的 EN_CHANGE 一致）
+static void SetFontSizeFromBuf()
+{
+    int v = _wtoi(g_sizeBuf);
+    if (v >= 8 && v <= 120) {
+        g_fontH = v;
+        if (g_edit) {
+            g_editFont = g_fontH;
+            SendMessageW(g_edit, WM_SETFONT, (WPARAM)TextFont(g_fontH, g_fontFace), TRUE);
+            InvalidateRect(g_edit, nullptr, TRUE);
+        }
     }
     if (g_colorbar) InvalidateRect(g_colorbar, nullptr, FALSE);
+}
+
+// 输入态吃一个字符：数字追加 / 退格删；吃掉返回 true
+static bool SizeTypingKey(wchar_t ch)
+{
+    if (ch == 8) {
+        if (g_sizeFresh) { g_sizeBuf[0] = 0; g_sizeFresh = false; }
+        else {
+            size_t n = wcslen(g_sizeBuf);
+            if (n) g_sizeBuf[n - 1] = 0;
+        }
+        SetFontSizeFromBuf();
+        return true;
+    }
+    if (ch >= L'0' && ch <= L'9') {
+        if (g_sizeFresh) { g_sizeBuf[0] = 0; g_sizeFresh = false; }
+        size_t n = wcslen(g_sizeBuf);
+        if (n < 3) {
+            g_sizeBuf[n] = ch;
+            g_sizeBuf[n + 1] = 0;
+            SetFontSizeFromBuf();
+        }
+        return true;
+    }
+    return false;
 }
 
 // ---------------- 字体下拉列表 ----------------
@@ -1855,28 +1912,47 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_COMMAND:
-        if ((HWND)lp == g_editSize && HIWORD(wp) == EN_CHANGE && !g_sizeGuard) {
-            wchar_t buf[16]{};
-            GetWindowTextW(g_editSize, buf, 16);
-            int v = _wtoi(buf);
-            if (v >= 8 && v <= 120) {
-                g_fontH = v;
-                LogF("font -> %d", g_fontH);
-                if (g_edit) {
-                    g_editFont = g_fontH;
-                    SendMessageW(g_edit, WM_SETFONT, (WPARAM)TextFont(g_fontH, g_fontFace), TRUE);
-                    InvalidateRect(g_edit, nullptr, TRUE);
-                }
-                if (g_colorbar) InvalidateRect(g_colorbar, nullptr, FALSE);
-            }
-            return 0;
+        break;
+
+    case WM_CHAR:
+        // 字号输入态：只吃数字与退格，Enter/Esc 在 WM_KEYDOWN 里收尾
+        if (g_sizeTyping && g_tool == T_TEXT) {
+            if (SizeTypingKey((wchar_t)wp)) return 0;
+            if (wp >= 32) return 0;           // 其它字符一律吞掉，别响系统提示音
         }
+        break;
+
+    case WM_KEYDOWN:
+        if (g_sizeTyping) {
+            if (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB) {
+                g_sizeTyping = false;
+                if (g_colorbar) InvalidateRect(g_colorbar, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_BACK) { SendMessageW(hwnd, WM_CHAR, 8, 1); return 0; }
+        }
+        break;
+
+    case WM_KILLFOCUS:
+        // 色板是 NOACTIVATE 弹窗，点一下就会“失焦”一次；
+        // 字号输入态由键盘（Enter/Esc）、点击别处或换工具来收尾，不跟焦点走
         break;
 
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         KillTimer(hwnd, TIP_TIMER);
         HideTip();
+
+        // 点到别处就退出字号输入态
+        bool inSizeNum = false;
+        if (g_tool == T_TEXT) {
+            int y2 = CB_H1 + 2, sx = SpinX();
+            inSizeNum = (y >= y2 + 1 && y < y2 + 29 && x >= sx && x < sx + SPIN_EDIT);
+        }
+        if (g_sizeTyping && !inSizeNum) {
+            g_sizeTyping = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
 
         int cy1 = CB_H1 / 2;
         if (g_tool != T_TEXT) {
@@ -1966,6 +2042,16 @@ static LRESULT CALLBACK ColorbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_fontH = up ? std::min(120, g_fontH + 2) : std::max(8, g_fontH - 2);
                 LogF("font -> %d", g_fontH);
                 ApplyFontSize();
+                return 0;
+            }
+            if (inSizeNum) {
+                // 点数字区域：进入输入态，第一个数字直接替换原值。
+                // 键盘消息交给覆盖层处理（色板是 NOACTIVATE 弹窗，抢不到焦点）
+                HidePicker(); HideFontList();
+                swprintf_s(g_sizeBuf, L"%d", g_fontH);
+                g_sizeTyping = true;
+                g_sizeFresh  = true;
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
         }
@@ -2525,6 +2611,31 @@ static bool SaveWithDialog(HWND owner)
     return ok;
 }
 
+// 右键 = 重新拉选区：清掉选区与所有标注，回到刚进截图时的状态（画面仍冻结）。
+// 没选区时右键才是“退出”。
+static void ResetToSelecting(const char* why)
+{
+    if (g_edit) CancelText();
+    HidePicker();
+    HideFontList();
+    HideTip();
+
+    g_shapes.clear();
+    g_redo.clear();
+    g_pendingActive = false;
+    g_hasSel   = false;
+    g_tool     = T_NONE;
+    g_dragMode = 0;
+    g_dragHandle = -1;
+    g_haveHover  = false;
+    g_hoverRect  = RECT{ 0, 0, 0, 0 };
+    ClearSnapGuides();
+
+    LogF("reselect: %s", why);
+    HideToolbar();
+    RefreshOverlays();
+}
+
 static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     int idx = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -2612,6 +2723,13 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_LBUTTONDOWN: {
+
+        // 正在输入字号时，点画面只负责收尾，不再顺手起一个新标注
+        if (g_sizeTyping) {
+            g_sizeTyping = false;
+            if (g_colorbar && IsWindow(g_colorbar)) InvalidateRect(g_colorbar, nullptr, FALSE);
+            return 0;
+        }
 
         // 正在输入文字时，点一下只负责“结束输入”，不再顺手开始新的动作
         if (g_edit) {
@@ -2946,13 +3064,35 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_RBUTTONUP:
+        if (g_hasSel) {                     // 已有选区：右键重新拉选区，不退出
+            ResetToSelecting("right click");
+            return 0;
+        }
         PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"cancel by right click");
         return 0;
+
+    case WM_CHAR:
+        if (g_sizeTyping) {
+            if (SizeTypingKey((wchar_t)wp)) return 0;
+            if (wp >= 32) return 0;
+        }
+        break;
 
     case WM_KEYDOWN: {
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (g_edit) CommitText();      // 焦点被清空后仍能靠键盘收尾
+
+        // 字号输入态：Enter/Esc 收尾，别的键（含撤销、工具快捷键）先别触发
+        if (g_sizeTyping) {
+            if (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB) {
+                g_sizeTyping = false;
+                if (g_colorbar && IsWindow(g_colorbar)) InvalidateRect(g_colorbar, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_BACK) { SizeTypingKey(8); return 0; }
+            return 0;
+        }
 
         if (wp == VK_ESCAPE) {
             if (PickerVisible()) { HidePicker(); return 0; }
@@ -3049,7 +3189,7 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 // ============================================================
 static const int TB_BTN   = 28;
 static const int TB_PAD   = 6;
-static const int TB_SEP   = 8;
+static const int TB_SEP   = 15;      // 分组间距，中间画一条 1px 短竖线
 static const int TB_H     = 36;
 static const int TB_COUNT = 15;
 
@@ -3069,7 +3209,7 @@ struct TbBtnDef {
 
 static const TbBtnDef kBtns[TB_COUNT] = {
     { TBK_TOOL, T_MOVE,    0,          7, L"移动选区（连同标注一起拖动）  <V>", false },
-    { TBK_TOOL, T_RECT,    0,          0, L"矩形  <R>",                        false },
+    { TBK_TOOL, T_RECT,    0,          0, L"矩形  <R>",                        true  },
     { TBK_TOOL, T_ELLIPSE, 0,          1, L"椭圆  <O>",                        false },
     { TBK_TOOL, T_ARROW,   0,          2, L"箭头  <A>",                        false },
     { TBK_TOOL, T_LINE,    0,          3, L"直线  <L>",                        false },
@@ -3131,18 +3271,10 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
 {
     const REAL PI = 3.14159265f;
 
-    // 文字图标直接用字体渲染，不掺 GDI+ 的路径
+    // 文字图标直接用字体渲染（墨迹居中，笔画不发虚）
     if (idx == 5) {
-        Gdiplus::Graphics gg(hdc);
-        gg.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
-        Gdiplus::FontFamily fam(L"Segoe UI");
-        Gdiplus::Font font(&fam, 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::SolidBrush br(Gdiplus::Color(255, GetRValue(col), GetGValue(col), GetBValue(col)));
-        Gdiplus::StringFormat sf;
-        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        Gdiplus::RectF box((REAL)cx - 9, (REAL)cy - 9, 18.0f, 18.0f);
-        gg.DrawString(L"T", 1, &font, box, &sf, &br);
+        RECT nb{ (LONG)cx - 7, (LONG)cy - 7, (LONG)cx + 7, (LONG)cy + 7 };
+        DrawTextInkCentered(hdc, L"T", 14, true, nb, col, L"Microsoft YaHei UI");
         return;
     }
 
@@ -3189,12 +3321,13 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
         g.DrawPath(&pen, &p);
         break;
     }
-    case 6:     // 马赛克：3×3 交错方块
+    case 6: {   // 马赛克：3×3 实心棋盘（4px 单元，角+心亮，读起来是“块”而不是点点）
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 3; ++j)
                 if ((i + j) % 2 == 0)
-                    g.FillRectangle(&br, L + i * 5.0f, T + j * 5.0f, 4.4f, 4.4f);
+                    g.FillRectangle(&br, (REAL)cx - 6 + i * 4, (REAL)cy - 6 + j * 4, 4.0f, 4.0f);
         break;
+    }
     case 7: {   // 移动：十字 + 四向箭头
         const REAL gap = 4.0f;
         g.DrawLine(&pen, L + gap, (REAL)cy, R - gap, (REAL)cy);
@@ -3240,21 +3373,38 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
         }
         break;
     }
-    case 11: {  // 保存：向下装入托盘
-        g.DrawLine(&pen, (REAL)cx, T, (REAL)cx, (REAL)cy + 3.2f);
-        IconTri(g, br, (REAL)cx, (REAL)cy + 4.4f, PI / 2, 4.6f);
-        Gdiplus::GraphicsPath p;
-        p.AddLine(L + 1.2f, (REAL)cy + 3.4f, L + 1.2f, B);
-        p.AddLine(L + 1.2f, B, R - 1.2f, B);
-        p.AddLine(R - 1.2f, B, R - 1.2f, (REAL)cy + 3.4f);
-        g.DrawPath(&pen, &p);
+    case 11: {  // 另存为：软盘（右上角切角 + 上滑盖 + 下标签，Word / 资源管理器同款）
+        const REAL x0 = (REAL)cx - 6, y0 = (REAL)cy - 6;
+        const REAL x1 = (REAL)cx + 6, y1 = (REAL)cy + 6;
+        Gdiplus::GraphicsPath outer;
+        outer.AddLine(x0 + 2.0f, y0, x1 - 3.2f, y0);
+        outer.AddLine(x1 - 3.2f, y0, x1, y0 + 3.2f);      // 切角
+        outer.AddLine(x1, y0 + 3.2f, x1, y1 - 1.0f);
+        outer.AddLine(x1, y1 - 1.0f, x1 - 1.0f, y1);
+        outer.AddLine(x1 - 1.0f, y1, x0 + 2.0f, y1);
+        outer.AddLine(x0 + 2.0f, y1, x0, y1 - 2.0f);
+        outer.AddLine(x0, y1 - 2.0f, x0, y0 + 2.0f);
+        outer.AddLine(x0, y0 + 2.0f, x0 + 2.0f, y0);
+        outer.CloseFigure();
+        g.DrawPath(&pen, &outer);
+        // 上方金属滑盖
+        g.FillRectangle(&br, (REAL)cx - 2.6f, y0 + 1.2f, 5.2f, 3.2f);
+        // 下方标签纸
+        Gdiplus::Pen thin(c, 1.4f);
+        g.DrawRectangle(&thin, (REAL)cx - 3.4f, (REAL)cy + 1.6f, 6.8f, 3.4f);
         break;
     }
-    case 12: {  // 贴图：图钉（实心钉帽 + 细针）
-        Gdiplus::GraphicsPath cap;
-        RoundPath(cap, Gdiplus::RectF((REAL)cx - 3.8f, T + 0.6f, 7.6f, 4.4f), 1.6f);
-        g.FillPath(&br, &cap);
-        g.DrawLine(&pen, (REAL)cx, T + 4.6f, (REAL)cx, B - 0.6f);
+    case 12: {  // 贴图：画框 + 一座山 + 太阳（“把这块图贴到屏幕上”）
+        Gdiplus::PointF mt[3] = {
+            Gdiplus::PointF((REAL)cx - 5.0f, (REAL)cy + 4.6f),
+            Gdiplus::PointF((REAL)cx - 1.4f, (REAL)cy - 1.0f),
+            Gdiplus::PointF((REAL)cx + 2.2f, (REAL)cy + 4.6f)
+        };
+        g.FillPolygon(&br, mt, 3);
+        g.FillEllipse(&br, (REAL)cx + 1.4f, (REAL)cy - 4.4f, 2.6f, 2.6f);
+        Gdiplus::GraphicsPath frame;
+        RoundPath(frame, Gdiplus::RectF((REAL)cx - 6.2f, (REAL)cy - 5.8f, 12.4f, 11.4f), 2.0f);
+        g.DrawPath(&pen, &frame);
         break;
     }
     case 13:    // 关闭
@@ -3271,14 +3421,12 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
         g.DrawPath(&ck, &p);
         break;
     }
-    case 15: {  // 步骤序号：圆圈 + 数字 1
+    case 15: {  // 步骤序号：圆圈 + 手画数字 1（12px 的字在圆里必然发虚，直接用笔画）
         g.DrawEllipse(&pen, L, T, s * 2, s * 2);
-        Gdiplus::FontFamily fam(L"Segoe UI");
-        Gdiplus::Font font(&fam, 11.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::StringFormat sf;
-        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        g.DrawString(L"1", 1, &font, Gdiplus::RectF(L, T, s * 2, s * 2), &sf, &br);
+        Gdiplus::Pen one(c, 1.7f);
+        one.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+        g.DrawLine(&one, (REAL)cx, (REAL)cy - 3.4f, (REAL)cx, (REAL)cy + 3.6f);
+        g.DrawLine(&one, (REAL)cx - 2.0f, (REAL)cy - 1.6f, (REAL)cx, (REAL)cy - 3.4f);
         break;
     }
     default:
@@ -3302,6 +3450,18 @@ static void PaintToolbar(HDC hdc, const RECT& rc)
         g.FillPath(&bg, &p);
         Gdiplus::Pen pen(ToC(Th().barBorder), 1.0f);
         g.DrawPath(&pen, &p);
+    }
+
+    // 分组竖线：工具 / 撤销重做 / 导出动作 三段之间各一条短竖线
+    {
+        Gdiplus::Graphics g(hdc);
+        GdiPlusBegin(g);
+        Gdiplus::Pen sep(ToC(Th().divider), 1.0f);
+        for (int i = 1; i < TB_COUNT; ++i) {
+            if (!kBtns[i].sepBefore) continue;
+            REAL x = (REAL)(ButtonX(i) - TB_SEP / 2) + 0.5f;
+            g.DrawLine(&sep, x, (REAL)TB_PAD + 8.0f, x, (REAL)(TB_PAD + TB_BTN - 8));
+        }
     }
 
     for (int i = 0; i < TB_COUNT; ++i) {
@@ -3661,6 +3821,7 @@ void SetTool(ToolType t)
     if (t == g_tool && t != T_NONE && t != T_MOVE) g_cbarOpen = !g_cbarOpen;
     else g_cbarOpen = (t != T_MOVE);
     if (t != g_tool) { HidePicker(); HideFontList(); }
+    if (g_sizeTyping && t != T_TEXT) g_sizeTyping = false;   // 换到别的工具就退出字号输入
     g_tool = t;
     if (g_toolbar) InvalidateRect(g_toolbar, nullptr, FALSE);
     if (g_colorbar && IsWindow(g_colorbar)) InvalidateRect(g_colorbar, nullptr, FALSE);
@@ -3734,7 +3895,6 @@ void UpdateToolbar()
         bool want = (g_tool != T_NONE && g_tool != T_MOVE && g_cbarOpen);
         if (!want) {
             ShowWindow(g_colorbar, SW_HIDE);
-            if (g_editSize && IsWindow(g_editSize)) ShowWindow(g_editSize, SW_HIDE);
             HidePicker();
         } else {
             int cw = CbarWidth(), ch = CbarHeight();
@@ -3754,27 +3914,8 @@ void UpdateToolbar()
                 InvalidateRect(g_colorbar, nullptr, FALSE);
             }
 
-            // 文字工具才需要的字号输入框
-            if (g_tool == T_TEXT) {
-                if (!g_editSize) {
-                    g_editSize = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_NUMBER | ES_CENTER,
-                                                 SpinX() + 1, CB_H1 + 4, SPIN_EDIT - 2, 24,
-                                                 g_colorbar, nullptr, GetModuleHandleW(nullptr), nullptr);
-                    if (g_editSize)
-                        SendMessageW(g_editSize, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-                }
-                if (g_editSize) {
-                    wchar_t buf[16];
-                    swprintf_s(buf, L"%d", g_fontH);
-                    g_sizeGuard = true;
-                    SetWindowTextW(g_editSize, buf);
-                    g_sizeGuard = false;
-                    SetWindowPos(g_editSize, HWND_TOP, SpinX() + 1, CB_H1 + 4, SPIN_EDIT - 2, 24,
-                                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                }
-            } else if (g_editSize && IsWindow(g_editSize)) {
-                ShowWindow(g_editSize, SW_HIDE);
-            }
+            // 字号数字是自绘的，这里不用再摆原生输入框；换工具时顺手退出输入态
+            if (g_sizeTyping && g_tool != T_TEXT) g_sizeTyping = false;
         }
     }
 }

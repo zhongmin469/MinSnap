@@ -108,6 +108,54 @@ HFONT TextFont(int px, int face)
     return slot->f;
 }
 
+// 按字形墨迹居中：先把字符串转成路径，量出真实墨迹框，再平移让墨迹中心压在盒子中心。
+// 纯路径填充没有 ClearType 的彩色毛边，小字也不发虚。
+void DrawTextInkCentered(HDC hdc, const wchar_t* s, int fontPx, bool bold,
+                         const RECT& box, COLORREF color, const wchar_t* face,
+                         const RECT* clip)
+{
+    if (!EnsureGdiPlus() || !s || !*s) return;
+
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    if (clip) {
+        g.SetClip(Gdiplus::RectF((REAL)clip->left, (REAL)clip->top,
+                                 (REAL)(clip->right - clip->left),
+                                 (REAL)(clip->bottom - clip->top)));
+    }
+
+    Gdiplus::FontFamily fam(face);
+    if (!fam.IsAvailable()) {
+        Gdiplus::FontFamily fallback(L"Microsoft YaHei UI");
+        return DrawTextInkCentered(hdc, s, fontPx, bold, box, color,
+                                   L"Microsoft YaHei UI", clip);
+    }
+
+    Gdiplus::RectF layout((REAL)box.left, (REAL)box.top,
+                          (REAL)(box.right - box.left), (REAL)(box.bottom - box.top));
+    Gdiplus::StringFormat fmt;
+    fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap | Gdiplus::StringFormatFlagsNoClip);
+    fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+    fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
+
+    Gdiplus::GraphicsPath path;
+    path.AddString(s, -1, &fam, bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
+                   (REAL)fontPx, layout, &fmt);
+
+    Gdiplus::RectF ink;
+    if (path.GetBounds(&ink) != Gdiplus::Ok) return;
+    if (ink.Width <= 0.0f || ink.Height <= 0.0f) return;
+
+    Gdiplus::Matrix m;
+    m.Translate((REAL)box.left + ((REAL)(box.right - box.left) - ink.Width) / 2 - ink.X,
+                (REAL)box.top  + ((REAL)(box.bottom - box.top) - ink.Height) / 2 - ink.Y);
+    path.Transform(&m);
+
+    Gdiplus::SolidBrush br(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)));
+    g.FillPath(&br, &path);
+}
+
 static RECT Normalize(POINT a, POINT b)
 {
     RECT r{};
@@ -377,28 +425,30 @@ void DrawShape(HDC hdc, const Shape& s, POINT origin)
         if (!EnsureGdiPlus()) break;
         int D = StepDiameter(s.width);
         REAL d = (REAL)D;
-        aa::Canvas cv(hdc);
-        if (g_clipValid) {
-            cv.g.SetClip(Gdiplus::RectF((REAL)g_clipLocal.left, (REAL)g_clipLocal.top,
-                                        (REAL)(g_clipLocal.right - g_clipLocal.left),
-                                        (REAL)(g_clipLocal.bottom - g_clipLocal.top)));
-        }
         REAL x = (REAL)a.x - d / 2, y = (REAL)a.y - d / 2;
-        Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
-        cv.g.FillEllipse(&white, x, y, d, d);
-        const REAL inset = 2.0f;  // 2px 白描边
-        Gdiplus::SolidBrush red(aa::C(STEP_RED));
-        cv.g.FillEllipse(&red, x + inset, y + inset, d - 2 * inset, d - 2 * inset);
+        {
+            aa::Canvas cv(hdc);
+            if (g_clipValid) {
+                cv.g.SetClip(Gdiplus::RectF((REAL)g_clipLocal.left, (REAL)g_clipLocal.top,
+                                            (REAL)(g_clipLocal.right - g_clipLocal.left),
+                                            (REAL)(g_clipLocal.bottom - g_clipLocal.top)));
+            }
+            Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+            cv.g.FillEllipse(&white, x, y, d, d);
+            const REAL inset = 2.0f;  // 2px 白描边
+            Gdiplus::SolidBrush red(aa::C(STEP_RED));
+            cv.g.FillEllipse(&red, x + inset, y + inset, d - 2 * inset, d - 2 * inset);
+        }
 
-        Gdiplus::Font font(L"Microsoft YaHei UI", (REAL)(D * 0.54),
-                           Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::SolidBrush dig(Gdiplus::Color(255, 255, 255, 255));
-        Gdiplus::StringFormat fmt;
-        fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-        fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        // 数字按墨迹居中（路径填充）：行高居中会偏上，ClearType 在小圆里还会发毛边
         wchar_t num[8]{};
         swprintf_s(num, L"%d", s.style < 1 ? 1 : s.style);
-        cv.g.DrawString(num, -1, &font, Gdiplus::RectF(x, y, d, d), &fmt, &dig);
+        int digits = (s.style >= 100) ? 3 : (s.style >= 10 ? 2 : 1);
+        float k = (digits == 1) ? 0.60f : (digits == 2 ? 0.50f : 0.42f);   // 位数多了自动缩，别顶出圆外
+        int fs = (int)(D * k + 0.5f);
+        RECT nb{ (LONG)(x + 0.5f), (LONG)(y + 0.5f), (LONG)(x + d + 0.5f), (LONG)(y + d + 0.5f) };
+        DrawTextInkCentered(hdc, num, fs, true, nb, RGB(255, 255, 255),
+                            L"Microsoft YaHei UI", g_clipValid ? &g_clipLocal : nullptr);
         break;
     }
     case T_TEXT: {
