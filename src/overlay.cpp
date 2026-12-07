@@ -3394,17 +3394,18 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
         g.DrawRectangle(&thin, (REAL)cx - 3.4f, (REAL)cy + 1.6f, 6.8f, 3.4f);
         break;
     }
-    case 12: {  // 贴图：画框 + 一座山 + 太阳（“把这块图贴到屏幕上”）
-        Gdiplus::PointF mt[3] = {
-            Gdiplus::PointF((REAL)cx - 5.0f, (REAL)cy + 4.6f),
-            Gdiplus::PointF((REAL)cx - 1.4f, (REAL)cy - 1.0f),
-            Gdiplus::PointF((REAL)cx + 2.2f, (REAL)cy + 4.6f)
-        };
-        g.FillPolygon(&br, mt, 3);
-        g.FillEllipse(&br, (REAL)cx + 1.4f, (REAL)cy - 4.4f, 2.6f, 2.6f);
-        Gdiplus::GraphicsPath frame;
-        RoundPath(frame, Gdiplus::RectF((REAL)cx - 6.2f, (REAL)cy - 5.8f, 12.4f, 11.4f), 2.0f);
-        g.DrawPath(&pen, &frame);
+    case 12: {  // 贴图：斜 45° 的图钉（钉帽 + 钉肩 + 钉尖），"把这块图钉到屏幕上"
+        int st = g.Save();
+        g.TranslateTransform((REAL)cx, (REAL)cy - 0.2f);
+        g.RotateTransform(45.0f);                      // 顺时针 45°：帽在右上、针尖在左下
+        Gdiplus::GraphicsPath cap;
+        RoundPath(cap, Gdiplus::RectF(-3.1f, -5.4f, 6.2f, 5.2f), 1.2f);
+        g.FillPath(&br, &cap);                          // 钉帽
+        g.FillRectangle(&br, -1.7f, -0.4f, 3.4f, 2.2f); // 钉肩
+        Gdiplus::Pen nd(c, 2.0f);                       // 钉尖
+        nd.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+        g.DrawLine(&nd, 0.0f, 1.6f, 0.0f, 5.2f);
+        g.Restore(st);
         break;
     }
     case 13:    // 关闭
