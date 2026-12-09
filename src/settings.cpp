@@ -108,6 +108,15 @@ void LoadSettings()
     g_cfg.hotkeyPin = L"F3";
     g_cfg.pinTopmost = true;
     g_cfg.theme = 0;
+    g_cfg.recFps = 15;
+    g_cfg.recCapFps = 30;
+    g_cfg.recScale = 100;
+    g_cfg.recCursor = true;
+    g_cfg.recCountdown = 3;
+    g_cfg.recMaxSec = 120;
+    g_cfg.recMaxMb = 200;
+    g_cfg.recLoop = 0;
+    g_cfg.recAfter = 1;
 
     g_iniPath = ExeDir() + L"\\MinSnap.ini";
 
@@ -141,6 +150,15 @@ void LoadSettings()
         else if (k == L"hotkey_pin") g_cfg.hotkeyPin = v;
         else if (k == L"pin_topmost") g_cfg.pinTopmost = (v != L"0" && v != L"false");
         else if (k == L"theme") g_cfg.theme = (v == L"light") ? 1 : 0;
+        else if (k == L"rec_fps") g_cfg.recFps = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"rec_cap_fps") g_cfg.recCapFps = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"rec_scale") g_cfg.recScale = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"rec_cursor") g_cfg.recCursor = (v != L"0" && v != L"false");
+        else if (k == L"rec_countdown") g_cfg.recCountdown = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"rec_max_sec") g_cfg.recMaxSec = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"rec_max_mb") g_cfg.recMaxMb = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"rec_loop") g_cfg.recLoop = (int)std::wcstol(v.c_str(), nullptr, 10);
+        else if (k == L"rec_after") g_cfg.recAfter = (int)std::wcstol(v.c_str(), nullptr, 10);
         else if (k == L"cfg_ver") cfgVer = true;
     }
 
@@ -149,6 +167,17 @@ void LoadSettings()
     g_lightTheme = (g_cfg.theme == 1);
     if (g_cfg.pinAlpha < 25) g_cfg.pinAlpha = 25;
     if (g_cfg.pinAlpha > 255) g_cfg.pinAlpha = 255;
+
+    // 录制参数兜底：ini 被手改坏了也别把定时器带进非法值
+    if (g_cfg.recFps < 10 || g_cfg.recFps > 25) g_cfg.recFps = 15;
+    if (g_cfg.recCapFps != 60) g_cfg.recCapFps = 30;
+    if (g_cfg.recScale != 100 && g_cfg.recScale != 75 && g_cfg.recScale != 50 && g_cfg.recScale != 0)
+        g_cfg.recScale = 100;
+    if (g_cfg.recCountdown != 0 && g_cfg.recCountdown != 3 && g_cfg.recCountdown != 5)
+        g_cfg.recCountdown = 3;
+    if (g_cfg.recMaxSec < 10 || g_cfg.recMaxSec > 600) g_cfg.recMaxSec = 120;
+    if (g_cfg.recMaxMb < 10 || g_cfg.recMaxMb > 2000) g_cfg.recMaxMb = 200;
+    if (g_cfg.recLoop != 1 && g_cfg.recLoop != 3) g_cfg.recLoop = 0;
 
     if (!cfgVer) {
         bool flip = (g_cfg.hotkeyShot == L"F1");
@@ -183,7 +212,25 @@ void SaveSettings()
     out += L"hotkey_pin=" + g_cfg.hotkeyPin + L"\n";
     out += std::wstring(L"pin_topmost=") + (g_cfg.pinTopmost ? L"1" : L"0") + L"\n";
     out += std::wstring(L"theme=") + (g_cfg.theme ? L"light" : L"dark") + L"\n";
-    out += L"cfg_ver=2\n";
+    out += L"cfg_ver=3\n";
+    out += L"\n[record]\n";
+    swprintf_s(buf, L"%d", g_cfg.recFps);
+    out += std::wstring(L"rec_fps=") + buf + L"\n";
+    swprintf_s(buf, L"%d", g_cfg.recCapFps);
+    out += std::wstring(L"rec_cap_fps=") + buf + L"\n";
+    swprintf_s(buf, L"%d", g_cfg.recScale);
+    out += std::wstring(L"rec_scale=") + buf + L"\n";
+    out += std::wstring(L"rec_cursor=") + (g_cfg.recCursor ? L"1" : L"0") + L"\n";
+    swprintf_s(buf, L"%d", g_cfg.recCountdown);
+    out += std::wstring(L"rec_countdown=") + buf + L"\n";
+    swprintf_s(buf, L"%d", g_cfg.recMaxSec);
+    out += std::wstring(L"rec_max_sec=") + buf + L"\n";
+    swprintf_s(buf, L"%d", g_cfg.recMaxMb);
+    out += std::wstring(L"rec_max_mb=") + buf + L"\n";
+    swprintf_s(buf, L"%d", g_cfg.recLoop);
+    out += std::wstring(L"rec_loop=") + buf + L"\n";
+    swprintf_s(buf, L"%d", g_cfg.recAfter);
+    out += std::wstring(L"rec_after=") + buf + L"\n";
 
     bool ok = WriteTextFile(g_iniPath, out);
     LogF("settings saved: %s", ok ? "ok" : "FAILED");

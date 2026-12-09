@@ -10,10 +10,11 @@ static const int TB_BTN = 28;
 static const int TB_PAD = 6;
 static const int TB_SEP = 15;  // 分组间距，中间画一条 1px 短竖线
 static const int TB_H = 36;
-static const int TB_COUNT = 15;
+static const int TB_COUNT = 16;
 
 enum { TBK_TOOL = 0, TBK_ACT };
-enum { TBA_UNDO = 0, TBA_REDO, TBA_COPY, TBA_SAVE, TBA_PIN, TBA_CLOSE };
+enum { TBA_UNDO = 0, TBA_REDO, TBA_COPY, TBA_SAVE, TBA_PIN, TBA_GIF, TBA_CLOSE };
+// TBA_REC 保留给旧的视频录制流程，工具条上不再出现（GIF 与录屏已解耦）
 
 struct TbBtnDef {
     int kind;  // TBK_TOOL / TBK_ACT
@@ -25,7 +26,7 @@ struct TbBtnDef {
 };
 
 // 顺序、分组、图标、提示都在这张表里：
-// 0 移动选区 | 1-8 工具 | 9-10 撤销重做 | 11-13 另存为、贴图、关闭 | 14 复制到剪贴板
+// 0 移动选区 | 1-8 工具 | 9-10 撤销重做 | 11-13 另存为、贴图、录制 | 14-15 关闭、复制
 static const TbBtnDef kBtns[TB_COUNT] = {
     { TBK_TOOL, T_MOVE, 0, 7, L"移动选区（连同标注一起拖动）  <V>", false },
     { TBK_TOOL, T_RECT, 0, 0, L"矩形  <R>", true },
@@ -40,6 +41,7 @@ static const TbBtnDef kBtns[TB_COUNT] = {
     { TBK_ACT, T_NONE, TBA_REDO, 9, L"重做  <Ctrl+Y>", false },
     { TBK_ACT, T_NONE, TBA_SAVE, 11, L"另存为…  <Ctrl+S>", true },
     { TBK_ACT, T_NONE, TBA_PIN, 12, L"贴图到屏幕", false },
+    { TBK_ACT, T_NONE, TBA_GIF, 22, L"录制 GIF 动图…  <G>", false },
     { TBK_ACT, T_NONE, TBA_CLOSE, 13, L"关闭  <Esc>", false },
     { TBK_ACT, T_NONE, TBA_COPY, 14, L"复制到剪贴板  <Ctrl+C>", false },
 };
@@ -55,7 +57,11 @@ static int ButtonX(int i)
     return x;
 }
 
-int ToolbarWidth() { return ButtonX(TB_COUNT) + TB_PAD; }
+int ToolbarWidth()
+{
+    if (g_recMode) return RecBarWidth();
+    return ButtonX(TB_COUNT) + TB_PAD;
+}
 
 static int ButtonAt(int x, int y)
 {
@@ -85,7 +91,7 @@ static void IconTri(Gdiplus::Graphics& g, Gdiplus::Brush& br, REAL x, REAL y, do
     g.FillPolygon(&br, p, 3);
 }
 
-static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
+void DrawTbIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
 {
     const REAL PI = 3.14159265f;
     // 文字图标直接用字体渲染（墨迹居中，笔画不发虚）
@@ -245,13 +251,75 @@ static void DrawIcon(HDC hdc, int idx, int cx, int cy, COLORREF col)
         g.DrawLine(&one, (REAL)cx - 2.0f, (REAL)cy - 1.6f, (REAL)cx, (REAL)cy - 3.4f);
         break;
     }
+    case 16: {  // 录制：实心红点 + 外圈，工具条上唯一带颜色的按钮
+        Gdiplus::SolidBrush red(Gdiplus::Color(255, 230, 0, 18));
+        g.FillEllipse(&red, (REAL)cx - 5.0f, (REAL)cy - 5.0f, 10.0f, 10.0f);
+        Gdiplus::Pen ring(Gdiplus::Color(255, 230, 0, 18), 1.4f);
+        g.DrawEllipse(&ring, (REAL)cx - 7.2f, (REAL)cy - 7.2f, 14.4f, 14.4f);
+        break;
+    }
+    case 17: {  // 实心圆：GIF 操作条的「开始」（录屏语义）
+        g.FillEllipse(&br, (REAL)cx - 5.2f, (REAL)cy - 5.2f, 10.4f, 10.4f);
+        break;
+    }
+    case 18: {  // 实心方：业界通用的「停止录制」
+        Gdiplus::GraphicsPath p;
+        RoundPath(p, Gdiplus::RectF((REAL)cx - 4.6f, (REAL)cy - 4.6f, 9.2f, 9.2f), 1.6f);
+        g.FillPath(&br, &p);
+        break;
+    }
+    case 19: {  // 重新录制：环形箭头（↻），顺时针一圈带箭头
+        Gdiplus::GraphicsPath p;
+        p.AddArc((REAL)cx - 6.2f, (REAL)cy - 6.2f, 12.4f, 12.4f, -40.0f, 290.0f);
+        g.DrawPath(&pen, &p);
+        // 箭头落在弧的起点（右上），朝切线方向
+        Gdiplus::PointF head[3] = {
+            Gdiplus::PointF((REAL)cx + 6.2f, (REAL)cy - 2.6f),
+            Gdiplus::PointF((REAL)cx + 2.4f, (REAL)cy - 4.2f),
+            Gdiplus::PointF((REAL)cx + 5.0f, (REAL)cy - 7.0f)
+        };
+        g.FillPolygon(&br, head, 3);
+        break;
+    }
+    case 20: {  // 播放：实心三角
+        Gdiplus::PointF tri[3] = {
+            Gdiplus::PointF((REAL)cx - 3.6f, (REAL)cy - 5.4f),
+            Gdiplus::PointF((REAL)cx + 5.6f, (REAL)cy),
+            Gdiplus::PointF((REAL)cx - 3.6f, (REAL)cy + 5.4f)
+        };
+        g.FillPolygon(&br, tri, 3);
+        break;
+    }
+    case 21: {  // 暂停：两条竖条
+        Gdiplus::GraphicsPath a, b;
+        RoundPath(a, Gdiplus::RectF((REAL)cx - 4.6f, (REAL)cy - 5.2f, 3.2f, 10.4f), 1.0f);
+        RoundPath(b, Gdiplus::RectF((REAL)cx + 1.4f, (REAL)cy - 5.2f, 3.2f, 10.4f), 1.0f);
+        g.FillPath(&br, &a);
+        g.FillPath(&br, &b);
+        break;
+    }
+    case 22: {  // GIF：红色小标签 + 白字 GIF（工具条上认得出的动图标识）
+        Gdiplus::GraphicsPath p;
+        RoundPath(p, Gdiplus::RectF((REAL)cx - 9.6f, (REAL)cy - 6.2f, 19.2f, 12.4f), 3.0f);
+        Gdiplus::SolidBrush red(Gdiplus::Color(255, 230, 0, 18));
+        g.FillPath(&red, &p);
+        RECT nb{ (LONG)cx - 10, (LONG)cy - 7, (LONG)cx + 10, (LONG)cy + 7 };
+        DrawTextInkCentered(hdc, L"GIF", 9, true, nb, RGB(255, 255, 255), L"Segoe UI");
+        break;
+    }
     default:
         break;
     }
 }
+
 static void PaintToolbar(HDC hdc, const RECT& rc)
 {
     EnsureGdiPlus();
+
+    if (g_recMode) {  // 录制模式：同一块窗口换成参数条
+        RecBarPaint(hdc, rc);
+        return;
+    }
 
     {
         Gdiplus::Graphics g(hdc);
@@ -283,9 +351,25 @@ static void PaintToolbar(HDC hdc, const RECT& rc)
     for (int i = 0; i < TB_COUNT; ++i) {
         const TbBtnDef& b = kBtns[i];
         int bx = ButtonX(i);
-        bool active = (b.kind == TBK_TOOL && g_tool == b.tool);
+        bool active = (b.kind == TBK_TOOL && !g_gifMode && g_tool == b.tool) ||
+                      (g_gifMode && b.kind == TBK_ACT && b.action == TBA_GIF);
         bool enabled = true;
-        if (b.kind == TBK_ACT) {
+        if (g_gifMode) {
+            // GIF 模式：标注类按钮整体让位，只留 × 取消 / √ 完成 / 贴图 / 另存
+            int ph = GifPhaseId();
+            bool hasGif = (ph == 3 || ph == 4);
+            if (b.kind == TBK_TOOL) enabled = false;
+            else {
+                switch (b.action) {
+                case TBA_SAVE:
+                case TBA_PIN:   enabled = hasGif; break;
+                case TBA_COPY:  enabled = hasGif; break;   // ✓ = 完成（进剪贴板）
+                case TBA_CLOSE: enabled = true; break;     // × = 取消 / 退出
+                case TBA_GIF:   enabled = true; break;
+                default:        enabled = false; break;
+                }
+            }
+        } else if (b.kind == TBK_ACT) {
             if (b.action == TBA_UNDO) enabled = !g_shapes.empty();
             else if (b.action == TBA_REDO) enabled = !g_redo.empty();
         }
@@ -301,7 +385,7 @@ static void PaintToolbar(HDC hdc, const RECT& rc)
             g.FillPath(&pb, &p);
         }
 
-        DrawIcon(hdc, b.icon, bx + TB_BTN / 2, TB_PAD + TB_BTN / 2,
+        DrawTbIcon(hdc, b.icon, bx + TB_BTN / 2, TB_PAD + TB_BTN / 2,
                  enabled ? Th().iconFg : Th().iconDim);
     }
 }
@@ -411,13 +495,46 @@ static void ShowTip(int btn)
     RECT r{ tb.left + ButtonX(btn), tb.top + TB_PAD,
             tb.left + ButtonX(btn) + TB_BTN, tb.top + TB_PAD + TB_BTN };
     g_tipBtn = btn;
-    ShowTipAt(kBtns[btn].tip, r, false);
+
+    const wchar_t* text = kBtns[btn].tip;
+    if (g_gifMode && kBtns[btn].kind == TBK_ACT) {
+        // GIF 模式下同一批按钮换了含义，提示跟着换
+        switch (kBtns[btn].action) {
+        case TBA_GIF:   text = L"退出 GIF 模式（Esc）"; break;
+        case TBA_CLOSE: text = L"取消，回到截图（Esc）"; break;
+        case TBA_COPY:  text = GifPhaseId() >= 3 ? L"完成，GIF 复制到剪贴板（Enter）"
+                                                 : L"先录一段才能完成"; break;
+        case TBA_PIN:   text = L"贴到屏幕上循环播放"; break;
+        case TBA_SAVE:  text = L"另存为 GIF…  <Ctrl+S>"; break;
+        default:        text = L"GIF 模式下不可用"; break;
+        }
+    } else if (g_gifMode && kBtns[btn].kind == TBK_TOOL) {
+        text = L"GIF 模式下不可用";
+    }
+    ShowTipAt(text, r, false);
 }
 
 static void ToolbarAction(int i)
 {
     if (i < 0 || i >= TB_COUNT) return;
     const TbBtnDef& b = kBtns[i];
+
+    // GIF 模式：× √ 贴图 另存 复用工具条自己的按钮，其余按钮不响应
+    if (g_gifMode) {
+        if (b.kind == TBK_ACT) {
+            switch (b.action) {
+            case TBA_SAVE: GifSaveAs(); break;
+            case TBA_PIN:  GifPin(); break;
+            case TBA_COPY: GifFinish(); break;
+            case TBA_CLOSE: GifCancel(); break;
+            case TBA_GIF:  GifLeaveMode(); break;
+            default: break;
+            }
+        }
+        if (g_toolbar) InvalidateRect(g_toolbar, nullptr, FALSE);
+        if (g_activeOverlay && IsWindow(g_activeOverlay)) SetFocus(g_activeOverlay);
+        return;
+    }
 
     if (b.kind == TBK_TOOL) {
         SetTool(b.tool);
@@ -453,6 +570,9 @@ static void ToolbarAction(int i)
         if (ok) PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after pin");
         break;
     }
+    case TBA_GIF:
+        GifEnterMode();
+        return;
     case TBA_CLOSE:
         PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"close button");
         break;
@@ -535,6 +655,12 @@ LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HideTip();
         HideFontList();
         if (g_edit) CommitText();  // 换工具 / 保存 / 复制前先把文字落下去
+        if (g_recMode) {
+            int a = RecBarHit(x, y);
+            if (a > 0) RecBarAction(a);
+            if (g_activeOverlay && IsWindow(g_activeOverlay)) SetFocus(g_activeOverlay);
+            return 0;
+        }
         ToolbarAction(ButtonAt(x, y));
         return 0;
     }
@@ -551,6 +677,7 @@ LRESULT CALLBACK ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 int ToolbarHeight()
 {
+    if (g_recMode) return RecBarHeight();
     return TB_H;
 }
 

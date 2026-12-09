@@ -41,7 +41,8 @@ cl /nologo /O2 /Gy /Gw /GR- /MT /EHsc /W3 /std:c++17 /utf-8 /DUNICODE /D_UNICODE
    /link /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /OPT:REF /OPT:ICF /MANIFEST:NO ^
    build\app.res ^
    user32.lib gdi32.lib shell32.lib psapi.lib msimg32.lib dwmapi.lib ^
-   ole32.lib oleaut32.lib windowscodecs.lib uuid.lib advapi32.lib
+   ole32.lib oleaut32.lib windowscodecs.lib uuid.lib advapi32.lib ^
+   mfplat.lib mfreadwrite.lib mfuuid.lib wmcodecdspuuid.lib propsys.lib comdlg32.lib
 if errorlevel 1 goto :buildfail
 
 echo [3/3] built: build\MinSnap.exe

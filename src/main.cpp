@@ -1,5 +1,6 @@
 // 入口：托盘、全局热键、消息循环
 #include "app.h"
+#include "rec_internal.h"
 #include <shellapi.h>
 #include <psapi.h>
 #include <objbase.h>
@@ -239,9 +240,12 @@ static LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_HOTKEY:
         if (SettingsVisible()) return 0;  // 设置窗口开着时不抢输入
         if (wp == HOTKEY_SHOT) {
-            OpenOverlay();
+            // 录制期间 F2 是"停止并保留"：同一个入口键开、同一个键停，不会再叠一层选区
+            if (GifBusy()) GifStop();
+            else if (RecBusy()) RecStop(true);
+            else OpenOverlay();
         } else if (wp == HOTKEY_PIN) {
-            if (!PinFromClipboard()) LogF("pin hotkey: clipboard has no image");
+            if (!RecBusy() && !GifBusy() && !PinFromClipboard()) LogF("pin hotkey: clipboard has no image");
         }
         return 0;
 
@@ -273,6 +277,8 @@ static LRESULT CALLBACK MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         nid.uID = ID_TRAY;
         Shell_NotifyIconW(NIM_DELETE, &nid);
         UnregisterHotkeys();
+        RecShutdown();
+        GifShutdown();
         CloseAllPins();
         PostQuitMessage(0);
         return 0;
@@ -301,6 +307,32 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     EnsureGdiPlus();
+
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--rectest")) {
+        int rc = RecSelfTest();
+        LogF("rectest: exit %d", rc);
+        CoUninitialize();
+        return rc;
+    }
+
+    // 调试用：--gifui 直接开一张冻结画面、给一个固定选区并进 GIF 模式（自动化截图用）
+    bool gifUi = (lpCmdLine && wcsstr(lpCmdLine, L"--gifui"));
+
+    // 调试用：--gif2 <in.mp4> <out.gif> [宽度] [fps]
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--gif2")) {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        int rc = 2;
+        if (argv && argc >= 4) {
+            int w = argc >= 5 ? _wtoi(argv[4]) : 0;
+            int fps = argc >= 6 ? _wtoi(argv[5]) : 15;
+            rc = Mp4ToGif(argv[2], argv[3], w, fps, 0, nullptr) ? 0 : 1;
+            LogF("gif2: exit %d", rc);
+        }
+        if (argv) LocalFree(argv);
+        CoUninitialize();
+        return rc;
+    }
 
     LogF("start mode=%s", g_selftest ? "selftest" : "interactive");
     LoadSettings();
@@ -353,6 +385,29 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int)
     if (g_selftest) {
         OpenOverlay();
         SetTimer(g_msg, ID_TIMER_SELFTEST, 600, nullptr);
+    }
+
+    if (gifUi) {
+        OpenOverlay();
+        if (g_overlayOpen) {
+            g_sel = RECT{ 240, 240, 1000, 780 };
+            g_hasSel = true;
+            UpdateToolbar();
+            GifEnterMode();
+            LogF("gifui: entered gif mode");
+        }
+    }
+
+    // 调试用：--shotui 只开截图模式的冻结画面 + 固定选区（贴图/复制这类动作用的自动化测试）
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--shotui")) {
+        OpenOverlay();
+        if (g_overlayOpen) {
+            g_sel = RECT{ 240, 240, 1000, 780 };
+            g_hasSel = true;
+            UpdateToolbar();
+            RefreshOverlays();
+            LogF("shotui: overlay with fixed selection");
+        }
     }
 
     MSG msg;

@@ -91,10 +91,22 @@ void BuildDimCache();
 void DrawOverlay(HDC hdc, int idx, const RECT* dirty);
 void RefreshCursorVisual();
 void InvalidateUnion(const RECT& a, const RECT& b, int margin);
+void InvalidateMoveUnion(const RECT& was, const RECT& now);
 void InvalidateVirt(RECT v);
 
 int ToolbarWidth();
 int ToolbarHeight();
+
+// 工具条图标（toolbar.cpp）：按索引在 (cx,cy) 处画 28px 见方的线稿图标，单色
+enum {
+    TBI_RECT = 0, TBI_ELLIPSE, TBI_ARROW, TBI_LINE, TBI_PEN, TBI_MOSAIC,
+    TBI_MOVE = 7, TBI_UNDO, TBI_REDO, TBI_COPY = 10, TBI_FLOPPY = 11,
+    TBI_PIN = 12, TBI_CLOSE = 13, TBI_CHECK = 14, TBI_STEP = 15, TBI_REC = 16,
+    // 下面这些给 GIF 操作条用
+    TBI_CIRCLE = 17, TBI_SQUARE = 18, TBI_REFRESH = 19, TBI_PLAY = 20,
+    TBI_PAUSE = 21, TBI_GIF = 22
+};
+void DrawTbIcon(HDC hdc, int idx, int cx, int cy, COLORREF col);
 
 extern HWND g_edit;
 extern RECT g_editBox;

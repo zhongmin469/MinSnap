@@ -648,9 +648,75 @@ static void ResetToSelecting(const char* why)
     RefreshOverlays();
 }
 
+// ---- 拖拽流畅度采样（只统计，不影响逻辑）：位移/缩放时记处理耗时与两次事件间隔 ----
+namespace {
+struct DragPerf { int n = 0; double sum = 0, max = 0, gapSum = 0, gapMax = 0, last = 0, t0 = 0; };
+DragPerf g_dp;
+// 拖拽期间的绘制采样：paint 耗时直接决定松手/拖动时的"连不连贯"
+bool g_dpActive = false;
+double g_dpPaintSum = 0, g_dpPaintMax = 0;
+int g_dpPaintN = 0;
+
+double QpcMs()
+{
+    static LARGE_INTEGER freq{};
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
+void DragPerfBegin()
+{
+    g_dp = DragPerf();
+    g_dp.last = QpcMs();
+    g_dp.t0 = g_dp.last;
+    g_dpActive = true;
+    g_dpPaintSum = 0; g_dpPaintMax = 0; g_dpPaintN = 0;
+}
+
+void DragPerfTick(double startMs)
+{
+    double now = QpcMs();
+    double dur = now - startMs;
+    double gap = now - g_dp.last;
+    g_dp.last = now;
+    ++g_dp.n;
+    g_dp.sum += dur;
+    if (dur > g_dp.max) g_dp.max = dur;
+    if (g_dp.n > 1) {
+        g_dp.gapSum += gap;
+        if (gap > g_dp.gapMax) g_dp.gapMax = gap;
+    }
+}
+
+void DragPerfEnd(const char* tag)
+{
+    g_dpActive = false;
+    if (g_dp.n <= 0) return;
+    double total = QpcMs() - g_dp.t0;
+    LogF("drag perf[%s] n=%d %.0fms handler avg=%.2f max=%.2f | gap avg=%.1f max=%.1f | %.0f fps"
+         " | paint n=%d avg=%.2f max=%.2f",
+         tag, g_dp.n, total, g_dp.sum / g_dp.n, g_dp.max,
+         g_dp.n > 1 ? g_dp.gapSum / (g_dp.n - 1) : 0.0, g_dp.gapMax,
+         total > 0 ? g_dp.n * 1000.0 / total : 0.0,
+         g_dpPaintN, g_dpPaintN ? g_dpPaintSum / g_dpPaintN : 0.0, g_dpPaintMax);
+    g_dp = DragPerf();
+}
+}  // namespace
+
 // 按下：先处理各种点一下就结束的情形，再决定这次拖拽是什么类型
 static LRESULT OnMouseDown(HWND hwnd)
 {
+
+        // GIF 模式：待录制时选区仍可拖动 / 缩放（跟截图一样），录完才变成"点一下播放"
+        if (g_gifMode && GifPhaseId() != 0) {
+            POINT s;
+            GetCursorPos(&s);
+            if (PtInRect(&g_sel, s)) GifOverlayClick();
+            SetFocus(hwnd);
+            return 0;
+        }
 
         // 输入字号期间，点击画面仅结束输入，不新建标注
         if (g_sizeTyping) {
@@ -700,6 +766,7 @@ static LRESULT OnMouseDown(HWND hwnd)
         auto beginDrag = [hwnd](int mode) {
             g_dragMode = mode;
             SetCapture(hwnd);
+            if (mode == 2 || mode == 3 || mode == 6) DragPerfBegin();
         };
         POINT p;
         GetCursorPos(&p);
@@ -831,6 +898,7 @@ static LRESULT OnMouseDown(HWND hwnd)
 // 拖动：按 g_dragMode 分支处理，只刷改动区域
 static LRESULT OnMouseMove(HWND hwnd)
 {
+        double tMove = QpcMs();
         POINT p;
         GetCursorPos(&p);
 
@@ -843,6 +911,7 @@ static LRESULT OnMouseMove(HWND hwnd)
             if (g_sel.bottom - g_sel.top < 2) g_sel.bottom = g_sel.top + 2;
             InvalidateUnion(was, g_sel, 40);
             UpdateToolbar();
+            GifBarPlace();      // GIF 参数行跟着工具条/选区一起走
         } else if (g_dragMode == 2) {
             RECT was = g_sel;
             int dx = p.x - g_dragStart.x;
@@ -855,8 +924,10 @@ static LRESULT OnMouseMove(HWND hwnd)
             if (r.bottom > g_vrect.bottom) OffsetRect(&r, 0, g_vrect.bottom - r.bottom);
             SnapMoveRect(r);  // 整块移动时贴着画面上的边
             g_sel = r;
-            InvalidateUnion(was, g_sel, 40);
+            if (g_shapes.empty()) InvalidateMoveUnion(was, g_sel);  // 没有标注：只刷移动的那几条窄带
+            else InvalidateUnion(was, g_sel, 40);
             UpdateToolbar();
+            GifBarPlace();
         } else if (g_dragMode == 3) {
             // 只吸"正在动的那几条边"：竖边拖只改 x，横边拖只改 y，四角两边都吸
             int hh = g_dragHandle;
@@ -864,8 +935,10 @@ static LRESULT OnMouseMove(HWND hwnd)
             bool moveY = (hh == 0 || hh == 1 || hh == 2 || hh == 4 || hh == 5 || hh == 6);
             RECT was = g_sel;
             ApplyResize(SnapDragPoint(ClampPoint(p), moveX, moveY));
-            InvalidateUnion(was, g_sel, 40);
+            if (g_shapes.empty()) InvalidateMoveUnion(was, g_sel);
+            else InvalidateUnion(was, g_sel, 40);
             UpdateToolbar();
+            GifBarPlace();
         } else if (g_dragMode == 4) {
             RECT was = ShapeBox(g_pending);
             POINT q = ClampPoint(p);
@@ -894,8 +967,10 @@ static LRESULT OnMouseMove(HWND hwnd)
             g_sel = r;
             g_shapes = g_shapesSnap;
             for (auto& s : g_shapes) OffsetShape(s, dx, dy);
-            InvalidateUnion(was, g_sel, 40);
+            if (g_shapes.empty()) InvalidateMoveUnion(was, g_sel);
+            else InvalidateUnion(was, g_sel, 40);
             UpdateToolbar();
+            GifBarPlace();
         } else if (g_dragMode == 7) {
             if (g_moveIdx >= 0 && g_moveIdx < (int)g_shapesSnap.size() && g_moveIdx < (int)g_shapes.size()) {
                 Shape s = g_shapesSnap[g_moveIdx];
@@ -931,6 +1006,7 @@ static LRESULT OnMouseMove(HWND hwnd)
         // 放大镜跟着光标浮动，位置在图元脏矩形之外：拖动时只作废图元那几块，
         // 放大镜的旧位置（含像素网格和取色标签）就会沿轨迹留下来，看起来就是拖影。
         if (g_dragMode != 0) RefreshCursorVisual();
+        if (g_dragMode == 2 || g_dragMode == 3 || g_dragMode == 6) DragPerfTick(tMove);
         return 0;
 }
 
@@ -945,6 +1021,8 @@ static LRESULT OnMouseUp(HWND hwnd)
         ReleaseCapture();
         POINT p;
         GetCursorPos(&p);
+        if (g_dragMode == 2 || g_dragMode == 3 || g_dragMode == 6)
+            DragPerfEnd(g_dragMode == 3 ? "resize" : (g_dragMode == 2 ? "move" : "move+shapes"));
 
         if (g_dragMode == 1) {
             // 松手时同样执行吸附，避免末次坐标覆盖拖拽中的吸附结果
@@ -1042,6 +1120,12 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         EndPaint(hwnd, &ps);
         g_paintSum += NowMs() - t0;
         ++g_paintN;
+        if (g_dpActive) {
+            double d = NowMs() - t0;
+            g_dpPaintSum += d;
+            if (d > g_dpPaintMax) g_dpPaintMax = d;
+            ++g_dpPaintN;
+        }
 
         if (g_firstPaint) {
             g_firstPaint = false;
@@ -1069,6 +1153,13 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_eyedrop) SetCursor(LoadCursorW(nullptr, IDC_CROSS));
         else if (g_dragMode == 3 && g_dragHandle >= 0) SetCursor(LoadCursorW(nullptr, kResizeCur[g_dragHandle]));
         else if (g_dragMode == 2 || g_dragMode == 6 || g_dragMode == 7) SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+        // GIF 预览态：选区里点一下就是播放 / 暂停，光标给手型
+        // （之前这里是"可移动"的四向箭头，但点下去并不会移动选区，光标和实际行为对不上）
+        else if (g_gifMode && (GifPhaseId() == 3 || GifPhaseId() == 4) && g_hasSel) {
+            POINT pt; GetCursorPos(&pt);
+            if (PtInRect(&g_sel, pt)) SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            else SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        }
         else if (g_tool == T_MOVE && g_hasSel) SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
         else if (g_hasSel && !g_edit) {
             POINT pt; GetCursorPos(&pt);
@@ -1109,6 +1200,10 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return OnMouseUp(hwnd);
 
     case WM_RBUTTONUP:
+        if (g_recMode) {                    // 录制模式右键 = 退回截图标注模式
+            RecLeaveMode();
+            return 0;
+        }
         if (g_hasSel) {                     // 已有选区：右键重新拉选区，不退出
             ResetToSelecting("right click");
             return 0;
@@ -1127,6 +1222,51 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (g_edit) CommitText();  // 焦点被清空后仍能靠键盘收尾
+
+        // GIF 模式：参数行上的动作都有键盘等价键，标注快捷键全部让位
+        if (g_gifMode) {
+            int ph = GifPhaseId();
+            if (wp == VK_ESCAPE) { GifCancel(); return 0; }
+            if (wp == VK_RETURN) {
+                if (ph == 1 || ph == 2) GifStart();
+                else if (ph == 3 || ph == 4) GifFinish();
+                return 0;
+            }
+            if (wp == VK_SPACE) {
+                if (ph == 2) GifTogglePause();
+                else GifTogglePlay();
+                return 0;
+            }
+            if (wp == 'R' && !ctrl) { GifRerecord(); return 0; }
+            if (ctrl && wp == 'S') { GifSaveAs(); return 0; }
+            if (ctrl && wp == 'C') { GifCopy(); return 0; }
+            return 0;  // 其余键吞掉
+        }
+
+        // 录制模式：只认开始 / 退出 / 参数切换 / 方向键微调，标注快捷键全部让位
+        if (g_recMode) {
+            if (wp == VK_ESCAPE || wp == 'G') { RecLeaveMode(); return 0; }
+            if (wp == VK_RETURN) { RecStartCountdown(); return 0; }
+            if (wp >= '1' && wp <= '4') {
+                static const int kFps[4] = { 10, 15, 20, 25 };
+                g_cfg.recFps = kFps[wp - '1'];
+                SaveSettings();
+                UpdateToolbar();
+                return 0;
+            }
+            if (wp == VK_OEM_4 || wp == VK_OEM_6) {
+                static const int kSc[4] = { 100, 75, 50, 0 };
+                int cur = 0;
+                for (int i = 0; i < 4; ++i) if (kSc[i] == g_cfg.recScale) cur = i;
+                int nxt = (cur + (wp == VK_OEM_6 ? 1 : 3)) % 4;
+                g_cfg.recScale = kSc[nxt];
+                SaveSettings();
+                UpdateToolbar();
+                return 0;
+            }
+            if (wp < VK_LEFT || wp > VK_DOWN) return 0;  // 其余键吞掉，方向键继续走下面的微调
+        }
+
 
         // 字号输入态：Enter/Esc 收尾，别的键（含撤销、工具快捷键）先别触发
         if (g_sizeTyping) {
@@ -1151,6 +1291,8 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after enter");
             return 0;
         }
+        // 工具条「GIF」按钮的键盘等价键，跟按钮提示 <G> 一致
+        if (wp == 'G' && g_hasSel && !g_edit) { GifEnterMode(); return 0; }
         if (ctrl && (wp == 'C')) {
             double t0 = NowMs();
             bool ok = CopySelectionToClipboard();
@@ -1326,7 +1468,11 @@ void UpdateToolbar()
     bool moved = !shown || cur.left != x || cur.top != y ||
                  cur.right - cur.left != w || cur.bottom - cur.top != h;
     if (moved) {
-        SetWindowPos(g_toolbar, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // SWP_NOZORDER：工具条本来就是覆盖层的 owner，z 序天然在它上面。
+        // 每帧再 HWND_TOP 一次等于每帧重排 topmost 层，会让底下的覆盖层被反复重合成，
+        // 拖选区时的顿挫感就是这么来的
+        SetWindowPos(g_toolbar, HWND_TOP, x, y, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
         InvalidateRect(g_toolbar, nullptr, FALSE);
     }
 
@@ -1337,7 +1483,7 @@ void UpdateToolbar()
                                      g_activeOverlay, nullptr, GetModuleHandleW(nullptr), nullptr);
     }
     if (g_colorbar) {
-        bool want = (g_tool != T_NONE && g_tool != T_MOVE && g_cbarOpen);
+        bool want = !g_gifMode && (g_tool != T_NONE && g_tool != T_MOVE && g_cbarOpen);
         if (!want) {
             ShowWindow(g_colorbar, SW_HIDE);
             HidePicker();
@@ -1364,10 +1510,14 @@ void UpdateToolbar()
         }
     }
 }
+
+bool g_capPreDimmed = false;
+
 void OpenOverlay()
 {
     if (g_overlayOpen) return;
 
+    g_recMode = false;
     EnsureClasses();
     QueryPerformanceCounter(&g_tHotkey);  // UIA 工作线程按需拉起：CoCreate + 首次跨进程调用约 100ms，
     // 在抓屏前启动，与抓屏并行，不增加可见延迟
@@ -1376,7 +1526,10 @@ void OpenOverlay()
     if (!CaptureAllMonitors()) return;
     g_capMs = MsSince(g_tHotkey);
 
-    BuildDimCache();  // 压暗副本只算一次，之后整屏贴图
+    if (!g_capPreDimmed)
+        BuildDimCache();  // 压暗副本只算一次，之后整屏贴图
+    else
+        LogF("open: pre-dimmed capture, skip dim cache");
 
     g_shapes.clear();
     g_redo.clear();
@@ -1385,6 +1538,11 @@ void OpenOverlay()
     g_width = 3;  // 每次截图默认线宽 3px
     g_mosaicStyle = 0;  // 默认传统马赛克
     g_hasSel = false;
+    // GIF 录完回场：把上一次的选区原样带回来，免得用户重新框一次
+    if (g_gifPendingSel) {
+        g_sel = g_gifSelRect;
+        g_hasSel = true;
+    }
     g_tool = T_NONE;
     g_dragMode = 0;
     g_dragHandle = -1;
@@ -1462,8 +1620,34 @@ void OpenOverlay()
     LogF("open: %d monitor(s)", (int)g_mons.size());
 }
 
+// 冻结画面是在 GIF 录制遮罩还亮着的时候抓的，像素整体偏暗（0.56 倍）。
+// 退出 GIF 模式时把它换成一张干净的：藏起来抓一张、重建压暗层、再显示回来。
+// 只有用户真的退出 GIF（点 ×）才走这里，录完停手那一下不走，所以不影响"不许闪"。
+void OverlayRecaptureBg()
+{
+    if (!g_overlayOpen) return;
+    // 抓屏前必须先把自己的工具条藏掉，否则它会被拍进冻结画面，
+    // 之后工具条挪到新位置，屏幕上就留下一块"幽灵工具条"（看起来像工具栏的阴影）
+    HideToolbar();
+    for (auto h : g_overlays)
+        if (IsWindow(h)) ShowWindow(h, SW_HIDE);
+
+    if (CaptureAllMonitors()) BuildDimCache();
+    else LogF("recapture: capture failed");
+
+    for (auto h : g_overlays)
+        if (IsWindow(h)) {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            UpdateWindow(h);
+        }
+    RefreshOverlays();
+    LogF("recapture: background refreshed");
+}
+
 void CloseOverlay(const char* why)
 {
+    g_recMode = false;
+    GifOnOverlayClosed();  // GIF 模式下的采集、预览一并收掉
     if (g_edit) {
         HWND h = g_edit;
         g_edit = nullptr;

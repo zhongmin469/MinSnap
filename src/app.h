@@ -126,6 +126,17 @@ struct Settings {
     std::wstring hotkeyPin = L"F3";
     bool pinTopmost = true;
     int theme = 0;  // 0 深色 1 浅色，只管截图工具栏和面板
+
+    // ---- 录制 ----
+    int recFps = 15;       // GIF 帧率（导出时可选 10/15/20/25）
+    int recCapFps = 30;    // 抓帧 / 视频帧率
+    int recScale = 100;    // GIF 输出宽度档：100 / 75 / 50 / 0（最大 1280）
+    bool recCursor = true;
+    int recCountdown = 3;  // 0 / 3 / 5
+    int recMaxSec = 120;
+    int recMaxMb = 200;    // 视频上限；GIF 另有 50MB 上限
+    int recLoop = 0;       // 0 无限 / 1 / 3
+    int recAfter = 1;      // 1 录完弹预览 / 0 只落盘
 };
 
 extern Settings g_cfg;
@@ -201,6 +212,83 @@ void SetPinsTopmost(bool on);
 void OpenOverlay();
 void CloseOverlay(const char* why);
 void RefreshOverlays();
+// GIF 录制回场专用：录制遮罩还盖在屏幕上时就抓屏，抓到的画面已经带压暗（0.56 倍）。
+// 这种情况下覆盖层不能再压一层暗（否则背景会黑成 0.31），改成直接把抓屏当压暗底图用。
+// 副作用是底图偏暗，所以退出 GIF 模式时必须调 OverlayRecaptureBg() 重新抓一张干净的。
+extern bool g_capPreDimmed;
+void OverlayRecaptureBg();
 void UpdateToolbar();
 void HideToolbar();
 void SetTool(ToolType t);
+
+// ---------------- 录制（rec.cpp / recui.cpp） ----------------
+// 截图与录制共用一个入口：F2 打开冻结画面，工具条上的「录制」按钮把同一次会话切到录制模式
+extern bool g_recMode;  // 覆盖层处于录制模式（工具条换成录制参数条）
+
+void RecEnterMode();      // 切到录制模式（选区保留，标注隐藏但不销毁）
+void RecLeaveMode();      // 退回截图标注模式
+void RecStartCountdown(); // 录制模式下按开始：3 秒倒计时后开录
+void RecCancelCountdown();
+bool RecBusy();           // 倒计时 / 录制 / 暂停 / 收尾 都算忙
+bool RecCapturing();      // 正在录（含暂停）
+void RecStop(bool keep);  // 停止：keep=false 时删除本次结果
+void RecTogglePause();
+void RecOnHotkeyStop();   // 录制期间 F2 / 热键
+void RecOnHotkeyPause();  // 录制期间 Ctrl+Alt+P
+void RecShutdown();
+
+double NowMs();
+
+// 录制界面（recui.cpp）
+int  RecBarWidth();
+int  RecBarHeight();
+int  RecBarHit(int x, int y);   // 返回录制条按钮编号，-1 无
+void RecBarPaint(HDC hdc, const RECT& rc);
+void RecBarAction(int id);
+void RecCtlShow(RECT sel);
+void RecCtlHide();
+void RecCtlUpdate(int elapsedCs, int frames, double mb, bool paused);
+void RecCountdownShow(RECT sel, int n);
+void RecCountdownHide();
+void RecPreviewOpen(const std::wstring& mp4, const std::wstring& gif, HBITMAP thumb, int w, int h, int fps);
+bool RecPreviewVisible();
+void RecPreviewClose();
+void RecGifGenerate(const std::wstring& mp4, const std::wstring& gif, int w, int h, int fps, HWND notify);
+void RecGifCancel();
+RECT RecLastRect();             // 上一次录制的区域
+
+// GIF 贴图：与静态贴图同一个窗口类，动图循环播放
+bool PinGifFile(const wchar_t* path, POINT at = POINT{}, bool useAt = false);
+
+// ---------------- GIF 录制（gifrec.cpp） ----------------
+// 与视频录制彻底解耦的独立功能：F2 选区 → 工具条「GIF」→ 浮动操作条 → 直写 GIF89a
+extern bool g_gifMode;
+extern bool g_gifPendingSel;  // OpenOverlay 时把上次的选区带回来（录制完回场用）
+extern RECT g_gifSelRect;
+
+void GifEnsureWindows();
+void GifEnterMode();          // 从工具条进入 GIF 模式，弹操作条
+void GifLeaveMode();          // 退出 GIF 模式，回到截图标注
+void GifStart();              // 开始 / 结束（按当前状态切换）
+void GifTogglePause();        // 录制中 暂停 / 继续（Space）
+void GifCancel();             // × 取消：录制中丢弃、其余状态退出 GIF 模式
+void GifStop();               // 倒计时或录制中停止（F2）
+bool GifBusy();               // 正在倒计时 / 录制
+void GifRerecord();
+void GifFinish();             // ✓ 完成：进剪贴板
+void GifSaveAs();
+void GifCopy();
+void GifPin();                // 贴到屏幕上循环播放
+void GifTogglePlay();         // 预览播放 / 暂停
+void GifOverlayClick();       // 覆盖层选区里点一下 = 播放/暂停
+void GifOnOverlayClosed();    // 覆盖层关闭时的清理
+void GifShutdown();
+void GifPreviewPaint(HDC hdc, int x, int y, int w, int h);  // 屏幕坐标
+void GifBarPlace();           // 选区/工具条动过之后，把参数行重新对齐
+int  GifPhaseId();
+
+// 无界面自检：录 1.5 秒 → 出 MP4 → 转 GIF → 解码校验，返回 0 表示通过
+int RecSelfTest();
+
+// 名字：<模板>.mp4 / .gif，取同一个基名
+std::wstring RecBasePath();

@@ -99,25 +99,33 @@ static void DrawLabelBox(HDC hdc, int x, int y, const wchar_t* text, HFONT font)
     SelectObject(hdc, oldFont);
 }
 
+// 选区四角/四边的小方块（拖拽把手）。选区本身不描边：亮暗对比已经分得清边界，
+// 再加一条 1px 白线就像给图套了个框，和"纸片"的观感冲突
+static void DrawHandles(HDC hdc, RECT r)
+{
+    const int h = 4;
+    int cx[8] = { r.left, (r.left + r.right) / 2, r.right, r.right,
+                  r.right, (r.left + r.right) / 2, r.left, r.left };
+    int cy[8] = { r.top, r.top, r.top, (r.top + r.bottom) / 2,
+                  r.bottom, r.bottom, r.bottom, (r.top + r.bottom) / 2 };
+    HGDIOBJ ob = SelectObject(hdc, GetStockObject(WHITE_BRUSH));
+    HGDIOBJ op = SelectObject(hdc, GetStockObject(NULL_PEN));
+    for (int i = 0; i < 8; ++i)
+        Rectangle(hdc, cx[i] - h, cy[i] - h, cx[i] + h + 1, cy[i] + h + 1);
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
+}
+
 static void DrawFrame(HDC hdc, RECT r, bool handles)
 {
     HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
     HGDIOBJ oldPen = SelectObject(hdc, pen);
     HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     Rectangle(hdc, r.left, r.top, r.right, r.bottom);
-
-    if (handles) {
-        const int h = 4;
-        int cx[8] = { r.left, (r.left + r.right) / 2, r.right, r.right,
-                      r.right, (r.left + r.right) / 2, r.left, r.left };
-        int cy[8] = { r.top, r.top, r.top, (r.top + r.bottom) / 2,
-                      r.bottom, r.bottom, r.bottom, (r.top + r.bottom) / 2 };
-        SelectObject(hdc, GetStockObject(WHITE_BRUSH));
-        for (int i = 0; i < 8; ++i)
-            Rectangle(hdc, cx[i] - h, cy[i] - h, cx[i] + h + 1, cy[i] + h + 1);
-    }
-
     SelectObject(hdc, oldBrush);
+
+    if (handles) DrawHandles(hdc, r);
+
     SelectObject(hdc, oldPen);
     DeleteObject(pen);
 }
@@ -331,6 +339,45 @@ void InvalidateUnion(const RECT& a, const RECT& b, int margin)
     InvalidateVirt(u);
 }
 
+// 平移选区专用：真正变样的只有「移出」和「移入」的那几条窄带。
+// 两个框重合的部分前后像素完全一样（底图不动、选区只是平移，也没有描边），
+// 按 40px 余量刷并集会白刷整块 760x540 —— 拖起来就有顿挫感。
+void InvalidateMoveUnion(const RECT& was, const RECT& now)
+{
+    RECT u;
+    u.left = was.left < now.left ? was.left : now.left;
+    u.top = was.top < now.top ? was.top : now.top;
+    u.right = was.right > now.right ? was.right : now.right;
+    u.bottom = was.bottom > now.bottom ? was.bottom : now.bottom;
+
+    RECT i{};
+    if (!IntersectRect(&i, &was, &now) || i.right <= i.left || i.bottom <= i.top) {
+        InflateRect(&u, 6, 6);
+        InvalidateVirt(u);
+        return;
+    }
+
+    const int m = 6;   // 控制点外溢 1px、吸附线宽，留 6 足够
+    InflateRect(&u, m, m);
+    RECT band;
+    // 上 / 下
+    band = RECT{ u.left, u.top, u.right, i.top + m };
+    if (band.bottom > band.top) InvalidateVirt(band);
+    band = RECT{ u.left, i.bottom - m, u.right, u.bottom };
+    if (band.bottom > band.top) InvalidateVirt(band);
+    // 左 / 右
+    band = RECT{ u.left, i.top - m, i.left + m, i.bottom + m };
+    if (band.right > band.left) InvalidateVirt(band);
+    band = RECT{ i.right - m, i.top - m, u.right, i.bottom + m };
+    if (band.right > band.left) InvalidateVirt(band);
+
+    // 尺寸标签画在选区左上角外面（top-30），不在上面那几条带里，新旧两处都要刷
+    const RECT labWas{ was.left - 6, was.top - 38, was.left + 260, was.top + 8 };
+    const RECT labNow{ now.left - 6, now.top - 38, now.left + 260, now.top + 8 };
+    InvalidateVirt(labWas);
+    InvalidateVirt(labNow);
+}
+
 void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
 {
     const MonitorGrab& m = g_mons[idx];  // 脏矩形：只在 ps.rcPaint 范围内重铺底色 + 裁掉区外图元。
@@ -413,12 +460,18 @@ void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
     RECT lsClipped{ std::max<LONG>(0, ls.left), std::max<LONG>(0, ls.top),
                     std::min<LONG>(m.w, ls.right), std::min<LONG>(m.h, ls.bottom) };
     // 选区恢复原亮度
-    BlitLit(hdc, m, lsClipped.left, lsClipped.top,
-            lsClipped.right - lsClipped.left, lsClipped.bottom - lsClipped.top);
-    // 标注裁剪在选区内
+    if (g_gifMode && (GifPhaseId() == 3 || GifPhaseId() == 4)) {
+        // 已录完：选区里直接放 GIF 的当前帧，点击就能播放 / 暂停
+        GifPreviewPaint(hdc, lsClipped.left, lsClipped.top,
+                        lsClipped.right - lsClipped.left, lsClipped.bottom - lsClipped.top);
+    } else {
+        BlitLit(hdc, m, lsClipped.left, lsClipped.top,
+                lsClipped.right - lsClipped.left, lsClipped.bottom - lsClipped.top);
+    }
+    // 标注裁剪在选区内（录制模式下标注整体隐藏，但 g_shapes 不销毁，按 G 回来原样恢复）
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, lsClipped.left, lsClipped.top, lsClipped.right, lsClipped.bottom);
-    DrawShapes(hdc, POINT{ m.rect.left, m.rect.top });
+    if (!g_recMode && !g_gifMode) DrawShapes(hdc, POINT{ m.rect.left, m.rect.top });
     // 正在拉文本框时给个虚线预览
     if (g_dragMode == 5 && g_pendingActive) {
         HPEN dash = CreatePen(PS_DASH, 1, RGB(47, 111, 237));
@@ -435,7 +488,37 @@ void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
     }
     RestoreDC(hdc, saved);
 
-    DrawFrame(hdc, ls, g_dragMode == 0);
+    // GIF 模式下的选区与普通截图完全一致：白框 + 四角控制点，不做红色取景框
+    // 例外：录完的预览态不再画那圈 1px 白线（GIF 本身就是一张"贴在屏上的纸"，
+    // 靠亮/暗对比就分得清边界，再描一圈反而像贴了个白相框；控制点也一并去掉——
+    // 这个阶段选区已经不能改，点一下只是播放/暂停）
+    bool gifPreview = g_gifMode && (GifPhaseId() == 3 || GifPhaseId() == 4);
+    if (!gifPreview && g_dragMode == 0 && !g_recMode) DrawHandles(hdc, ls);
+    if (g_recMode) {
+        // 录制 / GIF 模式：框线换成红色，和标注模式一眼区分
+        HPEN rp = CreatePen(PS_SOLID, 2, RGB(230, 0, 18));
+        HGDIOBJ op = SelectObject(hdc, rp);
+        HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, ls.left, ls.top, ls.right, ls.bottom);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(rp);
+
+        // 四角短括号，模仿录屏软件的取景框
+        HPEN wp = CreatePen(PS_SOLID, 3, RGB(255, 255, 255));
+        HGDIOBJ op2 = SelectObject(hdc, wp);
+        int k = 18;
+        MoveToEx(hdc, ls.left, ls.top + k, nullptr); LineTo(hdc, ls.left, ls.top);
+        MoveToEx(hdc, ls.left, ls.top, nullptr); LineTo(hdc, ls.left + k, ls.top);
+        MoveToEx(hdc, ls.right - k, ls.top, nullptr); LineTo(hdc, ls.right, ls.top);
+        MoveToEx(hdc, ls.right, ls.top, nullptr); LineTo(hdc, ls.right, ls.top + k);
+        MoveToEx(hdc, ls.right, ls.bottom - k, nullptr); LineTo(hdc, ls.right, ls.bottom);
+        MoveToEx(hdc, ls.right, ls.bottom, nullptr); LineTo(hdc, ls.right - k, ls.bottom);
+        MoveToEx(hdc, ls.left + k, ls.bottom, nullptr); LineTo(hdc, ls.left, ls.bottom);
+        MoveToEx(hdc, ls.left, ls.bottom, nullptr); LineTo(hdc, ls.left, ls.bottom - k);
+        SelectObject(hdc, op2);
+        DeleteObject(wp);
+    }
     DrawSnapGuides(hdc, ls, POINT{ m.rect.left, m.rect.top });
     // 文本框编辑态描边（EDIT 内缩 2px，边框落在父窗口上）
     if (g_edit && g_editIdx == idx) {
@@ -469,13 +552,16 @@ void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
     POINT tl{ g_sel.left, g_sel.top };
     if (tl.x >= monitor.left && tl.x < monitor.right && tl.y >= monitor.top && tl.y < monitor.bottom) {
         wchar_t txt[64];
-        swprintf_s(txt, L"%d × %d", g_sel.right - g_sel.left, g_sel.bottom - g_sel.top);
+        if (g_recMode)
+            swprintf_s(txt, L"%d × %d · 录制这块区域", g_sel.right - g_sel.left, g_sel.bottom - g_sel.top);
+        else
+            swprintf_s(txt, L"%d × %d", g_sel.right - g_sel.left, g_sel.bottom - g_sel.top);
         int x = ls.left, y = ls.top - 30;
         if (y < 4) y = ls.top + 6;
         DrawLabelBox(hdc, x, y, txt, g_fontLabel);
     }
 
-    if (cursorHere && ShouldShowMag()) DrawMagnifier(hdc, idx, cursor, MagnifierGeom(idx, cursor));
+    if (cursorHere && !g_recMode && !g_gifMode && ShouldShowMag()) DrawMagnifier(hdc, idx, cursor, MagnifierGeom(idx, cursor));
     RestoreDC(hdc, savedDc);
 }
 
