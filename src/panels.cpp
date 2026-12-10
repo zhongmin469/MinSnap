@@ -461,6 +461,7 @@ static bool g_fontTracking = false;
 static const int FL_ROW = 28, FL_W = 132;
 
 bool FontListVisible() { return g_fontWnd && IsWindowVisible(g_fontWnd); }
+HWND FontListHwnd() { return g_fontWnd; }
 
 void HideFontList()
 {
@@ -569,6 +570,7 @@ void ShowFontList()
         y = cb.top + CB_H1 + 2 - h - 2;  // 放不下就翻到按钮上方
     SetWindowPos(g_fontWnd, HWND_TOPMOST, x, y, FL_W, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_fontWnd, nullptr, FALSE);
+    EnforcePanelZOrder();  // 字体列表也要压在工具条/色板上面
 }
 
 // 色板悬停命中：给每个格子配提示文案

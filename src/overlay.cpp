@@ -1488,6 +1488,7 @@ void UpdateToolbar()
     bool shown = IsWindowVisible(g_toolbar) != FALSE && GetWindowRect(g_toolbar, &cur) != FALSE;
     bool moved = !shown || cur.left != x || cur.top != y ||
                  cur.right - cur.left != w || cur.bottom - cur.top != h;
+    bool zTouched = false;  // 这一轮是否真的动过窗口 z 序
     if (moved) {
         // SWP_NOZORDER：工具条本来就是覆盖层的 owner，z 序天然在它上面。
         // 每帧再 HWND_TOP 一次等于每帧重排 topmost 层，会让底下的覆盖层被反复重合成，
@@ -1495,6 +1496,7 @@ void UpdateToolbar()
         SetWindowPos(g_toolbar, HWND_TOP, x, y, w, h,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER);
         InvalidateRect(g_toolbar, nullptr, FALSE);
+        zTouched = true;
     }
 
     // 工具激活且面板展开时，工具栏下方浮出颜色 / 线宽面板
@@ -1524,12 +1526,16 @@ void UpdateToolbar()
             if (cmoved) {
                 SetWindowPos(g_colorbar, HWND_TOP, cx, cy, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 InvalidateRect(g_colorbar, nullptr, FALSE);
+                zTouched = true;
             }
 
             // 字号为自绘控件，无原生输入框；切换工具时退出输入态
             if (g_sizeTyping && g_tool != T_TEXT) g_sizeTyping = false;
         }
     }
+
+    // 工具条 / 色板真的重排过才需要重码 z 序（平时鼠标移动不动 z 序，避免多余的重合成）
+    if (zTouched) EnforcePanelZOrder();
 }
 
 bool g_capPreDimmed = false;

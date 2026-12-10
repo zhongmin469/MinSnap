@@ -485,6 +485,11 @@ void ShowTipAt(const wchar_t* text, RECT anchor, bool below)
     }
     SetWindowPos(g_tipWnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_tipWnd, nullptr, FALSE);
+    // 气泡的 owner 是工具条：一显示就把工具条那一串窗口拽到最前，
+    // 取色器/字体列表就被压到工具条下面去了。这里先把弹层码回上面，再把气泡单独提到最顶。
+    EnforcePanelZOrder();
+    SetWindowPos(g_tipWnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
 static void ShowTip(int btn)

@@ -76,6 +76,7 @@ extern RECT g_vrect;  // 虚拟桌面
 extern std::vector<HWND> g_overlays;
 extern HWND g_msg;
 extern HWND g_toolbar;
+extern HWND g_colorbar;
 extern bool g_overlayOpen;
 
 extern RECT g_sel;  // 选区，虚拟坐标，右下开区间
@@ -229,6 +230,10 @@ void UpdateToolbar();
 void HideToolbar();
 // 覆盖层没开的时候，把可能残留的工具条/色板/取色器收掉（贴图关闭时兜底用）
 void HideOrphanToolbar();
+// 弹层（取色器 / 字体列表）开着时，把「工具条 → 色板 → 字体列表 → 取色器」自下而上重码一遍，
+// 保证取色器永远压在工具条和色板上面；没有弹层时是空操作
+void EnforcePanelZOrder();
+HWND FontListHwnd();
 void SetTool(ToolType t);
 
 // ---------------- 录制（rec.cpp / recui.cpp） ----------------

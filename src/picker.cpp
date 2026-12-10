@@ -443,6 +443,24 @@ LRESULT CALLBACK PickProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// 弹层压工具条：取色器 / 字体列表一开，就把工具条和色板重新码到它们下面。
+// 之前的现象：取色器弹出来压在工具条上，鼠标一动（工具条重排 / 拿到焦点）工具条又翻到取色器上面，
+// 把取色器的色块区盖掉一半。靠“只在弹层开着时才重排”避免平时多余的 z 序抖动。
+void EnforcePanelZOrder()
+{
+    if (!PickerVisible() && !FontListVisible()) return;
+    const UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if (g_toolbar && IsWindowVisible(g_toolbar))
+        SetWindowPos(g_toolbar, HWND_TOPMOST, 0, 0, 0, 0, flags);
+    if (g_colorbar && IsWindowVisible(g_colorbar))
+        SetWindowPos(g_colorbar, HWND_TOPMOST, 0, 0, 0, 0, flags);
+    HWND fl = FontListHwnd();
+    if (fl && IsWindowVisible(fl))
+        SetWindowPos(fl, HWND_TOPMOST, 0, 0, 0, 0, flags);
+    if (PickerVisible())
+        SetWindowPos(g_pickWnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+}
+
 void HidePicker()
 {
     if (g_pickHex && IsWindow(g_pickHex)) {
@@ -490,7 +508,15 @@ void ShowPicker(int target)
         y = cb.bottom + 6;
         RECT work{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-        if (y + PK_H > work.bottom) y = cb.top - 6 - PK_H;
+        if (y + PK_H > work.bottom) {
+            // 下方放不下就翻到上面。翻上去时锚在工具条顶边，而不是色板顶边：
+            // 色板顶边在工具条下面，按它算会把工具条盖掉一截，工具按钮就点不到了
+            int anchorTop = cb.top;
+            RECT tb{};
+            if (g_toolbar && IsWindowVisible(g_toolbar) && GetWindowRect(g_toolbar, &tb))
+                anchorTop = std::min<LONG>(anchorTop, tb.top);
+            y = anchorTop - 6 - PK_H;
+        }
         if (x + PK_W > work.right) x = work.right - PK_W - 8;
         if (x < work.left) x = work.left + 8;
         if (y < work.top) y = work.top + 8;
@@ -498,6 +524,7 @@ void ShowPicker(int target)
     SetWindowPos(g_pickWnd, HWND_TOPMOST, x, y, PK_W, PK_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(g_pickWnd, nullptr, FALSE);
     if (g_activeOverlay && IsWindow(g_activeOverlay)) SetFocus(g_activeOverlay);
+    EnforcePanelZOrder();  // 拿焦点/重排之后工具条可能又翻上来，这里统一把取色器压回去
 }
 
 void RegisterPickerClass(HINSTANCE inst)
