@@ -205,6 +205,8 @@ bool CopyBitsToClipboard(void* bits, int w, int h, HWND owner);
 
 bool PinSelection();
 bool PinFromClipboard();
+// 覆盖层还开着时新建的贴图先不出图，等覆盖层关闭那一下同步显示（避免"压暗屏上先蹦出一个亮方块"）
+void PinShowPending();
 void CloseAllPins();
 int PinCount();
 void SetPinsTopmost(bool on);
@@ -216,9 +218,17 @@ void RefreshOverlays();
 // 这种情况下覆盖层不能再压一层暗（否则背景会黑成 0.31），改成直接把抓屏当压暗底图用。
 // 副作用是底图偏暗，所以退出 GIF 模式时必须调 OverlayRecaptureBg() 重新抓一张干净的。
 extern bool g_capPreDimmed;
+extern bool g_capDimmed;      // 当前底图是"压暗屏"上抓的（GIF 录制回场），关覆盖层前要反算
+extern bool g_closingTrace;   // 调试：关闭覆盖层期间把 paint/hide 时序写进日志
+extern bool g_closingPaint;   // 关闭收尾阶段：覆盖层直接画真实桌面、不画任何装饰
 void OverlayRecaptureBg();
+// 把"录制遮罩还亮着时抓到的压暗底图"就地反算回正常亮度（不藏窗口、不重新抓屏 → 零亮帧）。
+// 只反算记录选区所在显示器、且只处理选区与它外围 3px 边框圈之外的部分；处理完重建压暗缓存。
+bool OverlayUndimBaked();   // 返回是否真的处理了（false = 需要退回重新抓屏）
 void UpdateToolbar();
 void HideToolbar();
+// 覆盖层没开的时候，把可能残留的工具条/色板/取色器收掉（贴图关闭时兜底用）
+void HideOrphanToolbar();
 void SetTool(ToolType t);
 
 // ---------------- 录制（rec.cpp / recui.cpp） ----------------
@@ -284,6 +294,7 @@ void GifOverlayClick();       // 覆盖层选区里点一下 = 播放/暂停
 void GifOnOverlayClosed();    // 覆盖层关闭时的清理
 void GifShutdown();
 void GifPreviewPaint(HDC hdc, int x, int y, int w, int h);  // 屏幕坐标
+bool GifPreviewReady();       // 预览帧是否已经解出来（没有就别往选区里画，会留黑）
 void GifBarPlace();           // 选区/工具条动过之后，把参数行重新对齐
 int  GifPhaseId();
 

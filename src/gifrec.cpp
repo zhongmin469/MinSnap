@@ -603,6 +603,7 @@ bool OpenMovie()
 
     g_movieOpen = true;
     g_playing = true;
+    g_movie.Next();   // Open() 只建解码器不解帧：这里先合成第 0 帧，否则首帧是黑块
     CopyMovieFrame();
     ArmAnimTimer();
     LogF("gif: preview %dx%d frames=%d delay=%dms", g_pvW, g_pvH, g_movie.FrameCount(),
@@ -628,6 +629,13 @@ void GifPreviewPaint(HDC hdc, int x, int y, int w, int h)
     SetStretchBltMode(hdc, HALFTONE);
     SetBrushOrgEx(hdc, 0, 0, nullptr);
     StretchBlt(hdc, x, y, w, h, g_pvDc, 0, 0, g_pvW, g_pvH, SRCCOPY);
+}
+
+// 预览帧是否已经可用：覆盖层画选区前先问一句，没有帧就走 BlitLit（铺抓屏内容），
+// 否则选区里会留下一块没画过的空洞（表现为一帧黑块）。
+bool GifPreviewReady()
+{
+    return g_movieOpen && g_pvDc && g_pvW > 0 && g_pvH > 0;
 }
 
 namespace {
@@ -695,7 +703,7 @@ void DiscardTemp()
 
 namespace {
 
-void BackToOverlay();   // 重新打开覆盖层（带选区）
+void BackToOverlay(bool preDim = true);   // 重新打开覆盖层（带选区）
 
 void StartCapture()
 {
@@ -753,7 +761,7 @@ void StopCapture(bool keep)
     if (!keep) {
         DiscardTemp();
         g_phase = GP_IDLE;
-        BackToOverlay();
+        BackToOverlay(true);
         return;
     }
 
@@ -761,33 +769,36 @@ void StopCapture(bool keep)
         LogF("gif: too few frames (%d), discard", g_frames);
         DiscardTemp();
         g_phase = GP_IDLE;
-        BackToOverlay();
+        BackToOverlay(true);
         return;
     }
 
     g_phase = GP_READY;
-    BackToOverlay();
+    // 先把首帧解出来再回覆盖层：回去的第一次绘制就已经有画面，
+    // 不会出现"选区里先是空的、下一帧才出图"的黑块。
     OpenMovie();
+    BackToOverlay(true);
     ShowBar(true);
 }
 
-void BackToOverlay()
+// preDim=true：遮罩先不撤，屏幕上亮度全程不变（遮罩已 WDA_EXCLUDEFROMCAPTURE，抓屏拿到的是真实桌面，
+//              所以"遮罩还在"只影响观感，不会把压暗录进冻结画面）。
+// preDim=false：先撤遮罩再抓屏。留给"必须看到遮罩撤掉之后画面"的场景。
+void BackToOverlay(bool preDim)
 {
     RECT s = g_sel;
     // 操作条先藏起来，否则会被抓进覆盖层的冻结画面里，露出一块亮色
     if (g_bar) ShowWindow(g_bar, SW_HIDE);
-    // 遮罩全程不下：抓屏时它还在，抓到的画面就自带 0.56 倍压暗，
-    // 覆盖层可以省掉压暗层直接用（g_capPreDimmed），
-    // 于是整个"录制中 → 预览"过程屏幕上一直是同一个亮度，不会闪一下。
-    // 代价是底图偏暗，退出 GIF 模式时 OverlayRecaptureBg() 会换回干净的。
+    if (!preDim) RecBorderHide();
     double tHide = NowMs();
     g_gifPendingSel = true;
     g_gifSelRect = s;
-    g_capPreDimmed = true;
-    OpenOverlay();
+    // 遮罩对抓屏隐身了，抓到的永远是干净桌面：不能再告诉覆盖层"底图自带压暗"，
+    // 否则关闭时会多做一次去压暗，屏幕整体被提亮 1.78 倍。
     g_capPreDimmed = false;
+    OpenOverlay();
     g_bgBaked = g_overlayOpen;
-    RecBorderHide();
+    if (preDim) RecBorderHide();
     LogF("gif: back to overlay %.1fms", NowMs() - tHide);
     g_gifPendingSel = false;
     if (!g_overlayOpen) return;
@@ -845,11 +856,13 @@ void GifLeaveMode()
     g_gifMode = false;
     g_phase = GP_IDLE;
     ShowBar(false);
-    // 底图是带压暗抓的（见 BackToOverlay），回到截图模式前必须换一张干净的，
-    // 否则用户接着标注、截图，出来的图会整体发暗
+    // 底图是带压暗抓的（见 BackToOverlay），回到截图模式前必须换回正常亮度，
+    // 否则用户接着标注、截图，出来的图会整体发暗。
+    // 这里不再"藏起来重新抓一张"（那会让整屏亮 20ms 左右，看起来闪一下），
+    // 改成把压暗就地反算回去：屏幕亮度全程不变。
     if (g_overlayOpen && g_bgBaked) {
         g_bgBaked = false;
-        OverlayRecaptureBg();
+        if (!OverlayUndimBaked()) OverlayRecaptureBg();   // 兜底：算不出来才退回重新抓屏
     }
     if (g_overlayOpen) {
         UpdateToolbar();
@@ -1232,6 +1245,10 @@ LRESULT CALLBACK RecBorderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 void RecBorderShow()
 {
     if (!g_recBorder) return;
+    // 让遮罩对"抓屏 API"隐身：屏幕上照常看到压暗 + 白边，但 BitBlt/CAPTUREBLT 拿到的是
+    // 遮罩底下真实的桌面。否则遮罩的透明洞会被抓成纯黑，压暗区也会被录进 GIF。
+    // （WDA_EXCLUDEFROMCAPTURE = 0x11，Win10 2004+）
+    SetWindowDisplayAffinity(g_recBorder, 0x00000011);
     SetWindowPos(g_recBorder, HWND_TOPMOST, g_maskMon.left, g_maskMon.top,
                  g_maskMon.right - g_maskMon.left, g_maskMon.bottom - g_maskMon.top,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1290,7 +1307,9 @@ void RecBorderPrepare()
         return;
     }
 
-    // 选区抠空（alpha 0 = 完全透过去）
+    // 选区抠空（alpha 0 = 完全透过去）。
+    // 注意 ULW_ALPHA 用的是**预乘** alpha：A=0 时 RGB 必须也是 0，否则屏幕上会加成"内容画两遍"（发白）。
+    // 抓屏那边靠 WDA_EXCLUDEFROMCAPTURE 把整块遮罩排除掉，不靠这里的 RGB 兜底。
     for (int y = t; y < b; ++y) memset(px + ((size_t)y * w + l) * 4, 0, (size_t)(r - l) * 4);
 
     auto putPx = [&](int x, int y, BYTE v, BYTE a) {

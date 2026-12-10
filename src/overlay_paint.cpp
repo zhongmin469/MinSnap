@@ -231,24 +231,24 @@ static void DrawMagnifier(HDC hdc, int idx, POINT cursor, const MagInfo& mi)
     int sy = (int)std::max<LONG>(0, std::min<LONG>(lp.y - MAG_SRC / 2, m.h - MAG_SRC));  // 邻居像素块状放大，保持原始锐利度
     SetStretchBltMode(hdc, COLORONCOLOR);
     StretchBlt(hdc, bx, by, MAG_BOX, MAG_BOX, m.dc, sx, sy, MAG_SRC, MAG_SRC, SRCCOPY);
-    // 像素网格
-    HPEN grid = CreatePen(PS_SOLID, 1, RGB(64, 66, 72));
-    HGDIOBJ op = SelectObject(hdc, grid);
-    for (int i = 1; i < MAG_SRC; ++i) {
-        int x = bx + i * MAG_CELL;
-        MoveToEx(hdc, x, by, nullptr);
-        LineTo(hdc, x, by + MAG_BOX);
-        int y = by + i * MAG_CELL;
-        MoveToEx(hdc, bx, y, nullptr);
-        LineTo(hdc, bx + MAG_BOX, y);
+    // 像素网格：半透明黑细线。以前用不透明深灰画，浅色底上一整片就是"黑白棋盘格"，
+    // 看着像没画出内容；半透明之后白底上只是一层很淡的格线，深色底上也不刺眼。
+    {
+        Gdiplus::Graphics g(hdc);
+        GdiPlusBegin(g);
+        Gdiplus::Pen pen(Gdiplus::Color(34, 0, 0, 0), 1.0f);
+        for (int i = 1; i < MAG_SRC; ++i) {
+            REAL x = (REAL)(bx + i * MAG_CELL) + 0.5f;
+            g.DrawLine(&pen, x, (REAL)by, x, (REAL)(by + MAG_BOX));
+            REAL y = (REAL)(by + i * MAG_CELL) + 0.5f;
+            g.DrawLine(&pen, (REAL)bx, y, (REAL)(bx + MAG_BOX), y);
+        }
     }
-    SelectObject(hdc, op);
-    DeleteObject(grid);
     // 光标所在那一个像素：白底 + 红框，一眼能看出是哪一格
     int cx0 = bx + (MAG_SRC / 2) * MAG_CELL;
     int cy0 = by + (MAG_SRC / 2) * MAG_CELL;
     HPEN white = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-    op = SelectObject(hdc, white);
+    HGDIOBJ op = SelectObject(hdc, white);
     HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     Rectangle(hdc, cx0 - 1, cy0 - 1, cx0 + MAG_CELL + 1, cy0 + MAG_CELL + 1);
     SelectObject(hdc, ob);
@@ -262,13 +262,14 @@ static void DrawMagnifier(HDC hdc, int idx, POINT cursor, const MagInfo& mi)
     SelectObject(hdc, ob);
     SelectObject(hdc, op);
     DeleteObject(red);  // 外框
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-    op = SelectObject(hdc, pen);
-    ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    Rectangle(hdc, bx, by, bx + MAG_BOX, by + MAG_BOX);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    DeleteObject(pen);
+    // 外框：半透明黑描边，深底浅底都看得见（纯白 1px 线在白底上等于没画）
+    {
+        Gdiplus::Graphics g(hdc);
+        GdiPlusBegin(g);
+        Gdiplus::RectF rr((REAL)bx + 0.5f, (REAL)by + 0.5f, (REAL)MAG_BOX - 1.0f, (REAL)MAG_BOX - 1.0f);
+        Gdiplus::Pen pen(Gdiplus::Color(90, 0, 0, 0), 1.0f);
+        g.DrawRectangle(&pen, rr);
+    }
 
     wchar_t txt[64];
     MagText(cursor, txt, 64);
@@ -387,7 +388,9 @@ void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
     int savedDc = SaveDC(hdc);
     IntersectClipRect(hdc, clip.left, clip.top, clip.right, clip.bottom);
     // 底：压暗副本（一次 BitBlt，取代原来的逐帧多次 AlphaBlend）
-    HDC base = m.dimDc ? m.dimDc : m.dc;
+    // 关闭覆盖层的收尾阶段（g_closingPaint）直接铺真实桌面：此时覆盖层马上就要隐藏，
+    // 屏幕上任何一帧都该是"最终样子"，否则合成器抓到中间帧就是一次亮度闪跳。
+    HDC base = (g_closingPaint || !m.dimDc) ? m.dc : m.dimDc;
     BitBlt(hdc, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top,
            base, clip.left, clip.top, SRCCOPY);
 
@@ -396,6 +399,7 @@ void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
     bool cursorHere = (MonitorIndexAt(cursor) == idx);
 
     if (!g_hasSel) {
+        if (g_closingPaint) { RestoreDC(hdc, savedDc); return; }
         if (g_haveHover) {
             RECT hs{ g_hoverRect.left - m.rect.left, g_hoverRect.top - m.rect.top,
                      g_hoverRect.right - m.rect.left, g_hoverRect.bottom - m.rect.top };
@@ -460,7 +464,7 @@ void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
     RECT lsClipped{ std::max<LONG>(0, ls.left), std::max<LONG>(0, ls.top),
                     std::min<LONG>(m.w, ls.right), std::min<LONG>(m.h, ls.bottom) };
     // 选区恢复原亮度
-    if (g_gifMode && (GifPhaseId() == 3 || GifPhaseId() == 4)) {
+    if (g_gifMode && (GifPhaseId() == 3 || GifPhaseId() == 4) && GifPreviewReady()) {
         // 已录完：选区里直接放 GIF 的当前帧，点击就能播放 / 暂停
         GifPreviewPaint(hdc, lsClipped.left, lsClipped.top,
                         lsClipped.right - lsClipped.left, lsClipped.bottom - lsClipped.top);
@@ -468,6 +472,9 @@ void DrawOverlay(HDC hdc, int idx, const RECT* dirty)
         BlitLit(hdc, m, lsClipped.left, lsClipped.top,
                 lsClipped.right - lsClipped.left, lsClipped.bottom - lsClipped.top);
     }
+    // 关闭收尾：选区内容已铺好，框线/标签/控制点/放大镜一律不画，屏幕就是最终画面
+    if (g_closingPaint) { RestoreDC(hdc, savedDc); return; }
+
     // 标注裁剪在选区内（录制模式下标注整体隐藏，但 g_shapes 不销毁，按 G 回来原样恢复）
     int saved = SaveDC(hdc);
     IntersectClipRect(hdc, lsClipped.left, lsClipped.top, lsClipped.right, lsClipped.bottom);

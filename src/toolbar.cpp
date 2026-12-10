@@ -565,6 +565,9 @@ static void ToolbarAction(int i)
         break;
     }
     case TBA_PIN: {
+        // 先把工具条连同色板/取色器一起收掉再出贴图：贴图取的是冻结底图，不受影响，
+        // 但这样"色板在贴图后还挂着"就不可能发生了
+        HideToolbar();
         bool ok = PinSelection();
         LogF("pin %s", ok ? "ok" : "FAILED");
         if (ok) PostMessageW(g_msg, MWM_CLOSE_OVERLAY, 0, (LPARAM)"after pin");

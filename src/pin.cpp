@@ -24,6 +24,7 @@ struct PinData {
     GifMovie* movie = nullptr;
     std::wstring gifPath;
     bool paused = false;
+    bool pendingShow = false;  // 覆盖层还亮着：先建好不出图，等覆盖层关闭那一瞬同步显示
     bool hover = false;      // 悬停时露出播放/暂停角标
     bool trackLeave = false;
     // 纸片阴影（独立窗口，压在贴图下面）
@@ -183,7 +184,7 @@ static void ShadowSync(HWND pin, PinData* p, bool force)
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
-static void ShadowCreate(HWND pin, PinData* p)
+static void ShadowCreate(HWND pin, PinData* p, bool showNow = true)
 {
     EnsureShadowClass();
     // 注意：不能拿贴图当 owner，否则系统会把"被拥有窗口"强制压在 owner 之上，
@@ -196,6 +197,7 @@ static void ShadowCreate(HWND pin, PinData* p)
         return;
     }
     ShadowSync(pin, p, true);
+    if (!showNow) return;   // 跟着贴图一起等覆盖层关掉再露
     ShowWindow(p->shadow, SW_SHOWNOACTIVATE);
     ShadowSync(pin, p, true);   // 显示后再压一次 z 序，确保正好在贴图下面一层
 }
@@ -601,6 +603,7 @@ static LRESULT CALLBACK PinProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         auto it = std::find(g_pins.begin(), g_pins.end(), hwnd);
         if (it != g_pins.end()) g_pins.erase(it);
         UpdateHook();
+        HideOrphanToolbar();   // 覆盖层已经关了的话，把可能残留的工具条/色板一起收掉
         LogF("pin closed, remain=%d", (int)g_pins.size());
         return 0;
     }
@@ -627,7 +630,8 @@ static void EnsurePinClass()
 }
 
 static bool CreatePinWindow(HBITMAP bmp, void* bits, int w, int h, int x, int y,
-                            GifMovie* movie = nullptr, const std::wstring& gifPath = std::wstring())
+                            GifMovie* movie = nullptr, const std::wstring& gifPath = std::wstring(),
+                            bool deferShow = false)
 {
     EnsurePinClass();
     if (!bmp || w <= 0 || h <= 0) return false;
@@ -656,10 +660,19 @@ static bool CreatePinWindow(HBITMAP bmp, void* bits, int w, int h, int x, int y,
 
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)p);
     SetLayeredWindowAttributes(hwnd, 0, p->alpha, LWA_ALPHA);
-    ShadowCreate(hwnd, p);
 
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    UpdateWindow(hwnd);
+    // 覆盖层（截图冻结画面 + 压暗）还亮着时，先只把窗口建好、内容准备好，不出图。
+    // 等覆盖层关闭那一个消息里再 Show —— 屏幕上只出现"桌面 + 已经就位的贴图"，
+    // 不会先看到"压暗背景上蹦出一个亮方块"再整体变亮那样一闪。
+    bool defer = deferShow && g_overlayOpen;
+    p->pendingShow = defer;
+
+    ShadowCreate(hwnd, p, !defer);
+
+    if (!defer) {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd);
+    }
     g_pins.push_back(hwnd);
     UpdateHook();
 
@@ -716,7 +729,7 @@ bool PinGifFile(const wchar_t* path, POINT at, bool useAt)
     if (x + w > vr.right) x = vr.right - w - 8;
     if (y + h > vr.bottom) y = vr.bottom - h - 8;
 
-    return CreatePinWindow(bmp, bits, w, h, x, y, mv, path);
+    return CreatePinWindow(bmp, bits, w, h, x, y, mv, path, true);
 }
 
 bool PinSelection()
@@ -726,7 +739,31 @@ bool PinSelection()
     void* bits = nullptr;
     HBITMAP bmp = ComposeSelection(sel, w, h, &bits);
     if (!bmp) return false;
-    return CreatePinWindow(bmp, bits, w, h, sel.left, sel.top);
+    return CreatePinWindow(bmp, bits, w, h, sel.left, sel.top, nullptr, std::wstring(), true);
+}
+
+// 覆盖层关闭时调用：把"等着的贴图"和覆盖层隐藏放进同一个消息里完成，
+// 合成器只呈现最终一帧，不会出现"压暗屏上的亮方块"这个中间态。
+void PinShowPending()
+{
+    for (size_t i = 0; i < g_pins.size(); ++i) {
+        HWND h = g_pins[i];
+        if (!IsWindow(h)) continue;
+        PinData* p = (PinData*)GetWindowLongPtrW(h, GWLP_USERDATA);
+        if (!p || !p->pendingShow) continue;
+        p->pendingShow = false;
+
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+        UpdateWindow(h);
+        if (p->shadow && IsWindow(p->shadow)) {
+            ShowWindow(p->shadow, SW_SHOWNOACTIVATE);
+            ShadowSync(h, p, true);
+        }
+        RECT r{};
+        GetWindowRect(h, &r);
+        LogF("pin shown (deferred) at (%ld,%ld) %ldx%ld",
+             r.left, r.top, r.right - r.left, r.bottom - r.top);
+    }
 }
 
 // 剪贴板里若是 CF_DIB(24/32bpp 未压缩)，转成 32bpp 顶朝下 DIB

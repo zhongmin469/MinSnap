@@ -1101,6 +1101,12 @@ static LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         double t0 = NowMs();
         HDC hdc = BeginPaint(hwnd, &ps);
         const MonitorGrab& m = g_mons[idx];
+        if (g_closingTrace) {
+            RECT tr = ps.rcPaint;
+            LogF("[close-trace] paint idx=%d sel=%d rc=(%ld,%ld,%ld,%ld) open=%d pins=%d",
+                 idx, (int)g_hasSel, tr.left, tr.top, tr.right, tr.bottom,
+                 (int)g_overlayOpen, PinCount());
+        }
         if (m.bufDc) {
             // 全画在离屏缓冲里，最后一次 BitBlt 上屏：光标拖动时不再逐图元闪烁
             RECT r = ps.rcPaint;
@@ -1422,15 +1428,30 @@ void HideToolbar()
 {
     if (g_toolbar && IsWindow(g_toolbar)) ShowWindow(g_toolbar, SW_HIDE);
     if (g_colorbar && IsWindow(g_colorbar)) ShowWindow(g_colorbar, SW_HIDE);
+    // 面板的展开状态不能跨轮次残留：留着 true，下一次迟到的 UpdateToolbar 就会把色板又点亮
+    g_cbarOpen = false;
     if (g_toolbar && IsWindow(g_toolbar)) KillTimer(g_toolbar, TIP_TIMER);
     HideTip();
+    HidePicker();
     HideFontList();
     g_hoverBtn = -1;
+}
+
+void HideOrphanToolbar()
+{
+    if (g_overlayOpen) return;   // 覆盖层还在，工具条就是活的，别动
+    HideToolbar();
 }
 
 void UpdateToolbar()
 {
     if (!g_hasSel) {
+        HideToolbar();
+        return;
+    }
+    // 覆盖层已经收起（贴图 / × / √ 之后）：迟到的 UpdateToolbar 不许把工具条和色板重新点亮。
+    // 之前"贴图后色板还在、按 Esc 也去不掉"就是这里没有闸门。
+    if (!g_overlayOpen) {
         HideToolbar();
         return;
     }
@@ -1512,6 +1533,9 @@ void UpdateToolbar()
 }
 
 bool g_capPreDimmed = false;
+bool g_capDimmed = false;
+bool g_closingTrace = false;
+bool g_closingPaint = false;
 
 void OpenOverlay()
 {
@@ -1530,6 +1554,15 @@ void OpenOverlay()
         BuildDimCache();  // 压暗副本只算一次，之后整屏贴图
     else
         LogF("open: pre-dimmed capture, skip dim cache");
+    g_capDimmed = g_capPreDimmed;   // 记下"这一屏底图自带压暗"，关覆盖层前要反算回去
+
+    if (!g_mons.empty() && g_mons[0].bits) {
+        POINT q{ 600 - g_mons[0].rect.left, 500 - g_mons[0].rect.top };
+        if (q.x > 0 && q.y > 0 && q.x < g_mons[0].w && q.y < g_mons[0].h) {
+            BYTE* p = (BYTE*)g_mons[0].bits + ((size_t)q.y * g_mons[0].w + q.x) * 4;
+            LogF("dbg capture px@600,500 = %02X%02X%02X", p[2], p[1], p[0]);
+        }
+    }
 
     g_shapes.clear();
     g_redo.clear();
@@ -1542,6 +1575,8 @@ void OpenOverlay()
     if (g_gifPendingSel) {
         g_sel = g_gifSelRect;
         g_hasSel = true;
+        // 备注：遮罩已用 WDA_EXCLUDEFROMCAPTURE 对抓屏隐身，抓到的底图里选区就是真实桌面，
+        // 不需要再靠预览帧补洞（之前那段补丁会把正确像素再盖一遍）。
     }
     g_tool = T_NONE;
     g_dragMode = 0;
@@ -1644,9 +1679,144 @@ void OverlayRecaptureBg()
     LogF("recapture: background refreshed");
 }
 
+// 把"录制遮罩还亮着时抓到的压暗底图"就地反算回正常亮度：
+// 压暗是 dim = bg * 143 / 255（overlay_paint.cpp 的 kDimKeep），可逆 → bg = dim * 255 / 143。
+// 好处是全程不隐藏窗口、不重新抓屏，屏幕上不会有"突然变亮再变暗"的亮帧。
+// 注意两点：
+//  1) 只有记录选区所在那块显示器被遮罩压暗过，别的显示器抓的就是干净画面，不能动；
+//  2) 遮罩是"整屏压暗 + 选区抠空"，所以选区内部本来就是干净像素，反算时不能碰，
+//     否则选区内容会被提亮 1.78 倍。选区外那 3 圈边框像素（白/深）也用邻近像素补掉。
+bool OverlayUndimBaked()
+{
+    if (!g_overlayOpen || !g_hasSel) return false;
+    if (g_mons.empty()) return false;
+
+    double t0 = NowMs();
+    int done = 0;
+
+    POINT sc{ (g_sel.left + g_sel.right) / 2, (g_sel.top + g_sel.bottom) / 2 };
+    int maskMon = MonitorIndexAt(sc);   // 遮罩只盖记录选区所在的那一块
+    for (int mi = 0; mi < (int)g_mons.size(); ++mi) {
+        if (mi != maskMon) continue;     // 没被遮罩压暗过的显示器保持原样
+        MonitorGrab& m = g_mons[mi];
+        if (!m.bits || m.w <= 0 || m.h <= 0) continue;
+
+        BYTE lut[256];
+        for (int v = 0; v < 256; ++v) {
+            int t = (v * 255 + 71) / 143;   // 反算并按四舍五入
+            lut[v] = (BYTE)(t > 255 ? 255 : t);
+        }
+
+        int l = g_sel.left - m.rect.left;
+        int t = g_sel.top - m.rect.top;
+        int r = g_sel.right - m.rect.left;
+        int b = g_sel.bottom - m.rect.top;
+        if (l < 0) l = 0;
+        if (t < 0) t = 0;
+        if (r > m.w) r = m.w;
+        if (b > m.h) b = m.h;
+
+        BYTE* px = (BYTE*)m.bits;
+        bool hole = (r > l && b > t);
+
+        // 选区外围 3px 边框圈：这些像素是遮罩画的白/深线，反算会变成白框，必须跳过
+        const int RB = 3;
+        int gl = l - RB, gt = t - RB, gr = r + RB, gb = b + RB;
+        if (gl < 0) gl = 0;
+        if (gt < 0) gt = 0;
+        if (gr > m.w) gr = m.w;
+        if (gb > m.h) gb = m.h;
+
+        for (int y = 0; y < m.h; ++y) {
+            BYTE* row = px + (size_t)y * m.w * 4;
+            bool inYSkip = hole && y >= gt && y < gb;
+            if (!inYSkip) {
+                for (int x = 0; x < m.w; ++x) {
+                    BYTE* q = row + (size_t)x * 4;
+                    q[0] = lut[q[0]];
+                    q[1] = lut[q[1]];
+                    q[2] = lut[q[2]];
+                }
+            } else {
+                // 上下整段照常反算，只有左右两侧加选区本身要跳过
+                for (int x = 0; x < gl; ++x) {
+                    BYTE* q = row + (size_t)x * 4;
+                    q[0] = lut[q[0]];
+                    q[1] = lut[q[1]];
+                    q[2] = lut[q[2]];
+                }
+                for (int x = gr; x < m.w; ++x) {
+                    BYTE* q = row + (size_t)x * 4;
+                    q[0] = lut[q[0]];
+                    q[1] = lut[q[1]];
+                    q[2] = lut[q[2]];
+                }
+            }
+        }
+
+        // 边框圈用"圈外一圈的像素"往外扩，3px 宽，几乎看不出来
+        if (hole) {
+            auto srcAt = [&](int x, int y) -> BYTE* {
+                if (x < 0) x = 0;
+                if (y < 0) y = 0;
+                if (x > m.w - 1) x = m.w - 1;
+                if (y > m.h - 1) y = m.h - 1;
+                return px + ((size_t)y * m.w + x) * 4;
+            };
+            for (int y = gt; y < gb; ++y) {
+                BYTE* row = px + (size_t)y * m.w * 4;
+                int sy = (y < t) ? (t - RB - 1) : (y >= b ? b + RB : y);
+                for (int x = gl; x < gr; ++x) {
+                    if (x >= l && x < r && y >= t && y < b) continue;   // 选区内不动
+                    int sx = x;
+                    if (x < l) sx = l - RB - 1;
+                    else if (x >= r) sx = r + RB;
+                    BYTE* s = srcAt(sx, sy);
+                    BYTE* q = row + (size_t)x * 4;
+                    q[0] = s[0];
+                    q[1] = s[1];
+                    q[2] = s[2];
+                }
+            }
+        }
+        done++;
+    }
+
+    if (done > 0) BuildDimCache();
+    LogF("undim baked: %d monitor(s) %.1f ms", done, NowMs() - t0);
+    return done > 0;
+}
+
+// 关闭前的收尾漆屏：让覆盖层直接画真实桌面（去压暗、去框线/标签/控制点）。
+// 隐藏覆盖层、贴图出场都发生在这一帧之后，屏幕上不会再出现"压暗 + 选区没点亮"的中间帧。
+static void ClosePaintPlain(double tc)
+{
+    if (!g_overlayOpen || g_mons.empty() || g_overlays.empty()) return;
+    if (g_hasSel && g_capDimmed) {
+        // 这一轮的抓屏是在"已压暗的屏幕"上取的，先反算回真实亮度，否则漆屏会铺出压暗画面
+        if (!OverlayUndimBaked()) OverlayRecaptureBg();
+        g_capDimmed = false;
+    }
+    g_closingPaint = true;
+    for (auto h : g_overlays) {
+        if (IsWindow(h))
+            RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+    }
+    LogF("[close-trace] +%.1f plain repaint", NowMs() - tc);
+}
+
 void CloseOverlay(const char* why)
 {
+    double tc = NowMs();
+    g_closingTrace = true;
+    LogF("[close-trace] begin (%s)", why);
     g_recMode = false;
+    // 先把工具条/参数行收掉（这一步只影响那一条窄带），再把覆盖层同步刷成"最终画面"。
+    HideToolbar();
+    LogF("[close-trace] +%.1f toolbar hidden", NowMs() - tc);
+    // 去压暗、去框线/标签/控制点：之后不管是隐藏覆盖层还是贴图出图，
+    // 屏幕上那一帧已经和最终结果一样，不会再有亮度跳变。
+    ClosePaintPlain(tc);
     GifOnOverlayClosed();  // GIF 模式下的采集、预览一并收掉
     if (g_edit) {
         HWND h = g_edit;
@@ -1654,6 +1824,9 @@ void CloseOverlay(const char* why)
         DestroyWindow(h);
     }
     HideToolbar();
+    // 贴图就位必须紧贴覆盖层隐藏：两步在同一个消息里做完，合成器只看到最终一帧
+    PinShowPending();
+    LogF("[close-trace] +%.1f pin shown", NowMs() - tc);
 
     for (auto h : g_overlays) {
         if (IsWindow(h)) {
@@ -1661,6 +1834,7 @@ void CloseOverlay(const char* why)
             ShowWindow(h, SW_HIDE);  // 复用：只隐藏
         }
     }
+    LogF("[close-trace] +%.1f overlays hidden", NowMs() - tc);
 
     UiaStop();
     g_cands.clear();
@@ -1686,6 +1860,8 @@ void CloseOverlay(const char* why)
     SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1, 0);
     LogF("close (%s)", why);
     LogMem("after close");
+    g_closingTrace = false;
+    g_closingPaint = false;
 }
 
 const HoverCand* HoverCandNow()
